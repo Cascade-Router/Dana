@@ -699,6 +699,7 @@ class BaseCADEngine(ABC):
         width: float | None = None,
         length: float | None = None,
         name: str | None = None,
+        countersink_diameter: float | None = None,
     ) -> dict[str, Any]:
         """Add or cut a circle/rectangle feature directly on a named face
         (``"top"``/``"bottom"``/``"front"``/``"back"``/``"left"``/
@@ -712,7 +713,9 @@ class BaseCADEngine(ABC):
         object) — fails with a clear error on a curved one. Returns the
         same result shape as ``apply_boolean``, since ``object_name`` is
         CONSUMED by the underlying boolean step exactly like any other
-        boolean call — only the returned name is valid afterward."""
+        boolean call — only the returned name is valid afterward.
+        ``countersink_diameter`` (circle cuts only) adds a 90° countersink
+        of that diameter at the hole's mouth."""
 
     @abstractmethod
     def batch_pattern_array(

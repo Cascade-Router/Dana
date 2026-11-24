@@ -4837,10 +4837,53 @@ def _tool_create_freecad_pad(args: dict[str, Any], engine: Any, _cp: Any) -> dic
     )
 
 
-def _tool_create_freecad_pocket(args: dict[str, Any], engine: Any, _cp: Any) -> dict[str, Any]:
+# PartDesign features that start (or are) a Body's solid: a pocket needs one.
+_BODY_STARTING_TOOL_IDS = frozenset({"create_freecad_pad", "create_freecad_sweep", "create_freecad_loft"})
+_SKETCH_TOOL_IDS = frozenset({"create_freecad_sketch", "apply_sketch_constraint"})
+
+
+def _pocket_without_body_error(call_log: Any) -> str | None:
+    """Part vs PartDesign fail-fast. A pocket cuts into a PartDesign Body's
+    solid; on a session whose solids are plain Part primitives there is
+    none, and a live model, told to pad one first, padded a second plate
+    instead of cutting a hole. Name the one-call tool instead. ``call_log``
+    records are read duck-typed (``tool_id``, ``ok``, ``result``): core
+    does not import the plugin's CadCallLog."""
+    records = list(getattr(call_log, "records", None) or [])
+    if any(rec.ok and rec.tool_id in _BODY_STARTING_TOOL_IDS for rec in records):
+        return None
+    dag = get_topology_dag()
+    consumed = {edge["source"] for edge in dag["edges"]}
+    sketches = {str((rec.result or {}).get("name")) for rec in records if rec.tool_id in _SKETCH_TOOL_IDS}
+    solids = [
+        str(rec.result.get("name")) for rec in records
+        if rec.ok and isinstance(rec.result, dict) and rec.result.get("name") and rec.tool_id not in _SKETCH_TOOL_IDS
+    ]
+    standing = [n for n in solids if n not in consumed and n not in sketches]
+    if not standing:
+        return (
+            "create_freecad_pocket cuts into a PartDesign Body's solid, and this session has none yet: "
+            "make the base solid with create_freecad_pad first."
+        )
+    target = standing[-1]
+    return (
+        f"create_freecad_pocket only cuts into a PartDesign Body (started by create_freecad_pad), and '{target}' "
+        "is a plain Part solid. To cut a hole, slot or pocket into it use ONE call, no sketch and no new pad: "
+        f"create_freecad_feature_on_face(object_name='{target}', face='top', shape='circle' with radius (or "
+        "'rectangle' with width and length), u and v = mm from the face centre, extent = depth, operation='cut')."
+    )
+
+
+def _tool_create_freecad_pocket(
+    args: dict[str, Any], engine: Any, _cp: Any, call_log: Any = None
+) -> dict[str, Any]:
     sketch_name = str(args.get("sketch_name") or "").strip()
     if not sketch_name:
         return {"ok": False, "error": "create_freecad_pocket requires sketch_name"}
+    if call_log is not None:
+        refused = _pocket_without_body_error(call_log)
+        if refused:
+            return {"ok": False, "error": refused}
     # sketch_name has already been redirected to its resolve_living_leaf by
     # dispatch_tool_call's _apply_topology_redirects, before this handler
     # ever runs — see that function's docstring.
@@ -5365,6 +5408,25 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
         length = float(length) if length is not None else None
     except (TypeError, ValueError):
         return {"ok": False, "error": "create_freecad_feature_on_face: radius/width/length must be numeric if given"}
+    countersink = args.get("countersink_diameter")
+    extra: dict[str, Any] = {}
+    if countersink not in (None, "", 0):
+        # A 90° countersink at the hole's mouth, so a model never has to
+        # float a cone/cylinder on the face by hand (a live run left two
+        # such cylinders sitting on a plate, uncut).
+        try:
+            countersink = float(countersink)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "create_freecad_feature_on_face: countersink_diameter must be a number"}
+        if str(args.get("shape") or "").strip().lower() != "circle" or str(args.get("operation") or "").strip().lower() != "cut":
+            return {"ok": False, "error": "create_freecad_feature_on_face: countersink_diameter applies only to shape='circle', operation='cut'"}
+        if radius is None or countersink <= 2 * radius:
+            return {
+                "ok": False,
+                "error": f"create_freecad_feature_on_face: countersink_diameter ({countersink:g}) must exceed the hole "
+                f"diameter ({2 * (radius or 0):g}); radius is the through-hole's, countersink_diameter the cone's at the face",
+            }
+        extra["countersink_diameter"] = countersink
     return engine.create_feature_on_face(
         object_name,
         str(args.get("face") or ""),
@@ -5377,6 +5439,7 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
         width=width,
         length=length,
         name=str(args.get("name")) if args.get("name") else None,
+        **extra,
     )
 
 
@@ -9694,7 +9757,7 @@ _TOOLS_NEEDING_MOUNTS = frozenset(
 # handler needs directly (every other tool reads only its own `args` plus
 # the shared `engine`/`control_plane`). Same narrow-allowlist pattern as
 # _TOOLS_NEEDING_API_KEYS/_TOOLS_NEEDING_MOUNTS above.
-_TOOLS_NEEDING_CALL_LOG = frozenset({"compile_plan_as_skill"})
+_TOOLS_NEEDING_CALL_LOG = frozenset({"compile_plan_as_skill", "create_freecad_pocket"})
 
 
 def dispatch_tool_call(

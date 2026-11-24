@@ -1371,7 +1371,7 @@
     },
     {
       "id": "create_freecad_feature_on_face",
-      "description_en": "Adds or cuts a circle/rectangle feature directly on a named face (top/bottom/front/back/left/right) of an existing object, at local 2D (u, v) coordinates on that face — FreeCAD resolves the face's actual 3D position/orientation from the object's real geometry, so you never need to compute a Placement/Rotation yourself for a feature on a vertical or angled face. PREFER THIS over manually placing a cylinder/box at a hand-computed rotation to make a hole, boss, pocket, or tab on a non-top face. Only works on a genuinely flat face of a box-like (prismatic) object — fails with a clear error on a curved surface (e.g. the side of a cylinder). CONSUMES object_name exactly like perform_freecad_boolean does: only the returned result name is valid for any later call.",
+      "description_en": "Cuts a hole, slot or countersink into (or adds a boss onto) a flat face of an existing solid in one call, at u, v mm from the face centre. FreeCAD resolves the face's actual 3D position/orientation from the object's real geometry, so you never need to compute a Placement/Rotation yourself for a feature on a vertical or angled face. PREFER THIS over manually placing a cylinder/box at a hand-computed rotation to make a hole, boss, pocket, or tab on a non-top face. Only works on a genuinely flat face of a box-like (prismatic) object — fails with a clear error on a curved surface (e.g. the side of a cylinder). CONSUMES object_name exactly like perform_freecad_boolean does: only the returned result name is valid for any later call.",
       "parameters": [
         {
           "name": "object_name",
@@ -1407,13 +1407,13 @@
           "name": "u",
           "type": "number",
           "required": true,
-          "description_en": "Local coordinate of the feature's center along the face's horizontal in-plane axis, in mm, measured from the face's own center (0, 0 = face center)."
+          "description_en": "Feature centre along the face's horizontal axis, in mm from the face centre (0, 0 = face centre)."
         },
         {
           "name": "v",
           "type": "number",
           "required": true,
-          "description_en": "Local coordinate of the feature's center along the face's vertical in-plane axis, in mm, measured from the face's own center (0, 0 = face center)."
+          "description_en": "Feature centre along the face's vertical axis, in mm from the face centre (0, 0 = face centre)."
         },
         {
           "name": "extent",
@@ -1448,6 +1448,12 @@
           "type": "number",
           "required": false,
           "description_en": "Rectangle length (along the face's v axis) in mm. Required when shape='rectangle'."
+        },
+        {
+          "name": "countersink_diameter",
+          "type": "number",
+          "required": false,
+          "description_en": "Circle cuts only: 90 deg countersink diameter at the face."
         },
         {
           "name": "name",

@@ -45,5 +45,13 @@ _tool_face_{{ step.index }} = Part.Face(Part.makePolygon(_corners_{{ step.index 
 {% endif %}
 {{ step.var }} = doc.addObject("Part::Feature", {{ step.name|pyrepr }})
 {{ step.var }}.Shape = _tool_face_{{ step.index }}.extrude(_normal_{{ step.index }} * ({{ step.extrude_sign|pyrepr }} * ({{ step.extent|pyrepr }} + {{ step.clearance|pyrepr }})))
+{% if step.countersink_diameter %}
+{# 90° countersink: a cone from the clearance plane above the face (radius
+   D/2 + clearance) to an apex D/2 below it, so it is exactly D wide at the
+   face; fused into the cutting tool. #}
+_cs_r_{{ step.index }} = {{ (step.countersink_diameter / 2.0)|pyrepr }} + {{ step.clearance|pyrepr }}
+_cone_{{ step.index }} = Part.makeCone(_cs_r_{{ step.index }}, 0.0, _cs_r_{{ step.index }}, _start_{{ step.index }}, _normal_{{ step.index }} * {{ step.extrude_sign|pyrepr }})
+{{ step.var }}.Shape = {{ step.var }}.Shape.fuse(_cone_{{ step.index }}).removeSplitter()
+{% endif %}
 doc.recompute()
 

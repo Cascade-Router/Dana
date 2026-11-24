@@ -577,6 +577,7 @@ class RealFreeCADEngine(BaseCADEngine):
         width: float | None = None,
         length: float | None = None,
         name: str | None = None,
+        countersink_diameter: float | None = None,
     ) -> dict[str, Any]:
         from dana.plugins.freecad import engine
 
@@ -584,6 +585,7 @@ class RealFreeCADEngine(BaseCADEngine):
             engine.create_feature_on_face(
                 object_name, face, shape, u, v, extent, operation,
                 radius=radius, width=width, length=length, name=name,
+                countersink_diameter=countersink_diameter,
             )
         )
 

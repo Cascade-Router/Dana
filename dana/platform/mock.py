@@ -2650,6 +2650,7 @@ class MockFreeCADEngine(BaseCADEngine):
         width: float | None = None,
         length: float | None = None,
         name: str | None = None,
+        countersink_diameter: float | None = None,
     ) -> dict[str, Any]:
         import numpy as np
         import trimesh
@@ -2657,6 +2658,10 @@ class MockFreeCADEngine(BaseCADEngine):
         op = (operation or "").strip().lower()
         if op not in ("cut", "add"):
             return {"ok": False, "error": f"create_feature_on_face: unknown operation '{operation}' — must be 'cut' or 'add'"}
+        if countersink_diameter and ((shape or "").strip().lower() != "circle" or op != "cut"
+                                     or float(countersink_diameter) <= 2 * float(radius or 0)):
+            return {"ok": False, "error": "create_feature_on_face: countersink_diameter needs a circle cut and must "
+                                          "exceed the hole's diameter"}
         shape_key = (shape or "").strip().lower()
         if shape_key not in ("circle", "rectangle"):
             return {"ok": False, "error": f"create_feature_on_face: unknown shape '{shape}' — must be 'circle' or 'rectangle'"}
@@ -2708,6 +2713,15 @@ class MockFreeCADEngine(BaseCADEngine):
         else:
             tool_mesh = trimesh.creation.box(extents=(float(width), float(length), total_height))
         tool_mesh.apply_translation((0.0, 0.0, mid_offset))
+        if countersink_diameter:
+            # FreeCAD's _face_profile_step: a 90° cone, radius D/2 + clearance
+            # at the clearance plane, apex D/2 below the face (local +z is the
+            # face's outward normal).
+            cone_r = float(countersink_diameter) / 2.0 + clearance
+            cone = trimesh.creation.cone(radius=cone_r, height=cone_r, sections=64)
+            cone.apply_transform(trimesh.transformations.rotation_matrix(np.pi, [1.0, 0.0, 0.0]))
+            cone.apply_translation((0.0, 0.0, clearance))
+            tool_mesh = tool_mesh.union(cone)
         rotation = np.eye(4)
         rotation[:3, 0] = u_axis
         rotation[:3, 1] = v_axis

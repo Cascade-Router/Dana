@@ -4665,6 +4665,7 @@ def create_feature_on_face(
     width: float | None = None,
     length: float | None = None,
     name: str | None = None,
+    countersink_diameter: float | None = None,
 ) -> str:
     """Adds or cuts a circle/rectangle feature directly on a named face
     (top/bottom/front/back/left/right) of an existing object in the shared
@@ -4704,6 +4705,8 @@ def create_feature_on_face(
         "extent": extent,
         "operation": (operation or "").strip().lower(),
     }
+    if countersink_diameter:
+        dims["countersink_diameter"] = float(countersink_diameter)
     if is_dry_run_enabled():
         return _dry_run_result(
             "create_feature_on_face",
@@ -4717,6 +4720,7 @@ def create_feature_on_face(
             "create_freecad_feature_on_face",
             object_name=object_name, face=face, shape=shape, u=u, v=v, extent=extent, operation=operation,
             radius=radius, width=width, length=length, name=name,
+            countersink_diameter=countersink_diameter,
         )
     except ValueError as exc:
         return _error(f"create_feature_on_face: {exc}")

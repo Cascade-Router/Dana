@@ -1042,6 +1042,7 @@ def _feature_on_face_composite(
     width: float | None = None,
     length: float | None = None,
     name: str | None = None,
+    countersink_diameter: float | None = None,
 ) -> list[dict[str, Any]]:
     """``resolve_composite`` for ``create_freecad_feature_on_face``. Parameter
     mapping from the LLM's own top-level arguments to each child step's
@@ -1075,6 +1076,12 @@ def _feature_on_face_composite(
     else:
         if width is None or length is None or float(width) <= 0 or float(length) <= 0:
             raise ValueError("width/length must be positive for shape='rectangle'")
+    countersink = float(countersink_diameter) if countersink_diameter else None
+    if countersink is not None:
+        if shape_key != "circle" or op != "cut":
+            raise ValueError("countersink_diameter applies only to shape='circle', operation='cut'")
+        if countersink <= 2 * float(radius):
+            raise ValueError("countersink_diameter must exceed the hole's diameter (2 x radius)")
 
     # Bare LOCAL label — unroll_composite namespaces it (and every reference
     # to it) through a fresh per-invocation scope before this ever reaches
@@ -1088,6 +1095,8 @@ def _feature_on_face_composite(
         "radius": float(radius) if radius is not None else None,
         "width": float(width) if width is not None else None,
         "length": float(length) if length is not None else None,
+        # A 90° cone at the hole's mouth (circle cuts only); None = plain hole.
+        "countersink_diameter": countersink,
         "u": float(u),
         "v": float(v),
         "extent": extent_f,
