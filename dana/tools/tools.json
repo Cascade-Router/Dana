@@ -1450,6 +1450,13 @@
           "description_en": "Rectangle length (along the face's v axis) in mm. Required when shape='rectangle'."
         },
         {
+          "name": "positions",
+          "type": "array",
+          "items_type": "array",
+          "required": false,
+          "description_en": "More [u, v] centres for the same profile in this one call, e.g. [[-42, -22], [42, 22]]."
+        },
+        {
           "name": "countersink_diameter",
           "type": "number",
           "required": false,

@@ -700,6 +700,7 @@ class BaseCADEngine(ABC):
         length: float | None = None,
         name: str | None = None,
         countersink_diameter: float | None = None,
+        positions: Any = None,
     ) -> dict[str, Any]:
         """Add or cut a circle/rectangle feature directly on a named face
         (``"top"``/``"bottom"``/``"front"``/``"back"``/``"left"``/
@@ -715,7 +716,9 @@ class BaseCADEngine(ABC):
         CONSUMED by the underlying boolean step exactly like any other
         boolean call — only the returned name is valid afterward.
         ``countersink_diameter`` (circle cuts only) adds a 90° countersink
-        of that diameter at the hole's mouth."""
+        of that diameter at the hole's mouth. ``positions`` ([[u, v], ...])
+        repeats the same profile at more centres in the same call: one
+        boolean, one result."""
 
     @abstractmethod
     def delete_objects(self, object_names: list[str]) -> dict[str, Any]:

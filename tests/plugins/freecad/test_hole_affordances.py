@@ -135,7 +135,7 @@ def test_the_ir_step_renders_a_cone_for_freecad() -> None:
     steps = ir.unroll_composite(ir.get_composite_ir("create_freecad_feature_on_face"), dict(_CSK))
     assert steps[0]["countersink_diameter"] == 9.0
     script = ir.render_ir_script(steps, doc_mode="new", final_var=steps[-1]["var"], marker="OK")
-    assert "Part.makeCone(" in script and ".fuse(_cone_" in script
+    assert ".fuse(Part.makeCone(" in script
     plain = ir.unroll_composite(ir.get_composite_ir("create_freecad_feature_on_face"),
                                 {k: v for k, v in _CSK.items() if k != "countersink_diameter"})
     assert "makeCone" not in ir.render_ir_script(plain, doc_mode="new", final_var=plain[-1]["var"], marker="OK")
@@ -166,5 +166,7 @@ def test_the_first_sentence_names_holes_and_the_schema_stays_lean() -> None:
     description = schema["function"]["description"]
     assert description.startswith("Cuts a hole, slot or countersink")
     assert "countersink_diameter" in schema["function"]["parameters"]["properties"]
-    # 557 tokens before Phase 13: the new parameter is paid for by shorter u/v text.
-    assert rd._count_tokens(json.dumps([schema])) <= 562
+    # 557 before Phase 13 (countersink_diameter paid for by shorter u/v text: 562); Phase 14's
+    # positions (a whole bolt pattern in one call) adds 56. Capped phases fill optional tools only
+    # to 1,850, so the turn budget holds.
+    assert rd._count_tokens(json.dumps([schema])) <= 618

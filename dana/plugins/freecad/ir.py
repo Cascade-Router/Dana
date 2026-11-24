@@ -36,6 +36,7 @@ suggested; they just never had a shared home.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import uuid
@@ -1054,6 +1055,32 @@ def _face_axes(
     return _FACE_NORMAL[key], _FACE_U_AXIS[key], _FACE_V_AXIS[key], _FACE_ORIGIN_EXPR[key]
 
 
+def face_feature_extra_positions(u: float, v: float, positions: Any) -> list[list[float]]:
+    """The centres ``positions`` adds to (u, v): a list of [u, v] pairs (or
+    the same list sent as a JSON string), in order, without (u, v) itself or
+    repeats. Raises ValueError for anything that isn't pairs of numbers."""
+    if positions in (None, "", []):
+        return []
+    if isinstance(positions, str):
+        try:
+            positions = json.loads(positions)
+        except ValueError:
+            raise ValueError("positions must be a list of [u, v] pairs, e.g. [[-42, -22], [42, -22]]") from None
+    seen = {(float(u), float(v))}
+    extra: list[list[float]] = []
+    for item in positions if isinstance(positions, (list, tuple)) else [None]:
+        try:
+            pair = (float(item[0]), float(item[1])) if len(item) == 2 else None
+        except (TypeError, ValueError, KeyError, IndexError):
+            pair = None
+        if pair is None:
+            raise ValueError("positions must be a list of [u, v] pairs, e.g. [[-42, -22], [42, -22]]")
+        if pair not in seen:
+            seen.add(pair)
+            extra.append([pair[0], pair[1]])
+    return extra
+
+
 def _feature_on_face_composite(
     *,
     object_name: str,
@@ -1068,6 +1095,7 @@ def _feature_on_face_composite(
     length: float | None = None,
     name: str | None = None,
     countersink_diameter: float | None = None,
+    positions: Any = None,
 ) -> list[dict[str, Any]]:
     """``resolve_composite`` for ``create_freecad_feature_on_face``. Parameter
     mapping from the LLM's own top-level arguments to each child step's
@@ -1122,6 +1150,8 @@ def _feature_on_face_composite(
         "length": float(length) if length is not None else None,
         # A 90° cone at the hole's mouth (circle cuts only); None = plain hole.
         "countersink_diameter": countersink,
+        # More centres for the same profile in this one call (a bolt pattern).
+        "extra_positions": face_feature_extra_positions(u, v, positions),
         "u": float(u),
         "v": float(v),
         "extent": extent_f,

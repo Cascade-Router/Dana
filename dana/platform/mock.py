@@ -2666,9 +2666,17 @@ class MockFreeCADEngine(BaseCADEngine):
         length: float | None = None,
         name: str | None = None,
         countersink_diameter: float | None = None,
+        positions: Any = None,
     ) -> dict[str, Any]:
         import numpy as np
         import trimesh
+
+        from dana.plugins.freecad.ir import face_feature_extra_positions
+
+        try:
+            extra_positions = face_feature_extra_positions(u, v, positions)
+        except ValueError as exc:
+            return {"ok": False, "error": f"create_feature_on_face: {exc}"}
 
         op = (operation or "").strip().lower()
         if op not in ("cut", "add"):
@@ -2713,7 +2721,8 @@ class MockFreeCADEngine(BaseCADEngine):
         normal = np.array(_MOCK_FACE_NORMAL[face_key])
         u_axis = np.array(_MOCK_FACE_U_AXIS[face_key])
         v_axis = np.array(_MOCK_FACE_V_AXIS[face_key])
-        center_point = face_origin + u_axis * float(u) + v_axis * float(v)
+        centre_points = [face_origin + u_axis * float(cu) + v_axis * float(cv)
+                         for cu, cv in [(float(u), float(v)), *extra_positions]]
 
         clearance = _MOCK_FACE_FEATURE_CLEARANCE
         push_sign = 1.0 if op == "cut" else -1.0
@@ -2742,7 +2751,14 @@ class MockFreeCADEngine(BaseCADEngine):
         rotation[:3, 1] = v_axis
         rotation[:3, 2] = normal
         tool_mesh.apply_transform(rotation)
-        tool_mesh.apply_translation(center_point)
+        # One profile per centre, fused into one cutting tool (FreeCAD's
+        # _face_profile_step does the same): one boolean, one result.
+        copies = []
+        for centre in centre_points:
+            copy = tool_mesh.copy()
+            copy.apply_translation(centre)
+            copies.append(copy)
+        tool_mesh = copies[0] if len(copies) == 1 else trimesh.boolean.union(copies)
 
         mesh_ops = {"cut": "difference", "add": "union"}
         feature_types = {"cut": "Part::Cut", "add": "Part::MultiFuse"}

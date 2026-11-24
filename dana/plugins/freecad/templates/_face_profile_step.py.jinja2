@@ -17,41 +17,53 @@ _normal_{{ step.index }} = App.Vector{{ step.normal|pyrepr }}
 _u_axis_{{ step.index }} = App.Vector{{ step.u_axis|pyrepr }}
 _v_axis_{{ step.index }} = App.Vector{{ step.v_axis|pyrepr }}
 _center_{{ step.index }} = _origin_{{ step.index }} + _u_axis_{{ step.index }} * {{ step.u|pyrepr }} + _v_axis_{{ step.index }} * {{ step.v|pyrepr }}
-_faces_{{ step.index }} = _target_{{ step.index }}.Shape.Faces
-_nearest_{{ step.index }} = min(_faces_{{ step.index }}, key=lambda f: f.CenterOfMass.distanceToPoint(_center_{{ step.index }})) if _faces_{{ step.index }} else None
-if (
-    _nearest_{{ step.index }} is None
-    or not isinstance(_nearest_{{ step.index }}.Surface, Part.Plane)
-    or abs(_nearest_{{ step.index }}.Surface.Axis.dot(_normal_{{ step.index }})) < 0.99
-):
+{# The flat face that CONTAINS the feature point, not the face whose centre
+   of mass is nearest it: for a hole 8 mm from a corner that was a side face,
+   and FreeCAD refused every corner bolt pattern (found in Phase 14). #}
+_vertex_{{ step.index }} = Part.Vertex(_center_{{ step.index }})
+_on_face_{{ step.index }} = [
+    f for f in _target_{{ step.index }}.Shape.Faces
+    if isinstance(f.Surface, Part.Plane)
+    and abs(f.Surface.Axis.dot(_normal_{{ step.index }})) >= 0.99
+    and f.distToShape(_vertex_{{ step.index }})[0] < 1e-6
+]
+if not _on_face_{{ step.index }}:
     raise RuntimeError(
         "face " + {{ step.face|pyrepr }} + " of '" + {{ step.object_name|pyrepr }} + "' is not a flat "
         "bounding-box face on this object — create_feature_on_face only supports box-like "
         "(prismatic) objects"
     )
-_start_{{ step.index }} = _center_{{ step.index }} + _normal_{{ step.index }} * ({{ step.push_sign|pyrepr }} * {{ step.clearance|pyrepr }})
+{# Every centre gets the same profile, fused into ONE cutting tool, so a
+   bolt pattern is one boolean and one result name (Phase 14: a live model
+   lost track of four sequential renames). The first centre is (u, v). #}
+_centres_{{ step.index }} = [({{ step.u|pyrepr }}, {{ step.v|pyrepr }})] + {{ (step.extra_positions or [])|pyrepr }}
+_tool_{{ step.index }} = None
+for _du, _dv in _centres_{{ step.index }}:
+    _c = _origin_{{ step.index }} + _u_axis_{{ step.index }} * _du + _v_axis_{{ step.index }} * _dv
+    _start_{{ step.index }} = _c + _normal_{{ step.index }} * ({{ step.push_sign|pyrepr }} * {{ step.clearance|pyrepr }})
 {% if step.shape == "circle" %}
-_tool_face_{{ step.index }} = Part.Face(Part.Wire([Part.Circle(_start_{{ step.index }}, _normal_{{ step.index }}, {{ step.radius|pyrepr }}).toShape()]))
+    _tool_face_{{ step.index }} = Part.Face(Part.Wire([Part.Circle(_start_{{ step.index }}, _normal_{{ step.index }}, {{ step.radius|pyrepr }}).toShape()]))
 {% else %}
-_hw_{{ step.index }} = {{ (step.width / 2.0)|pyrepr }}
-_hl_{{ step.index }} = {{ (step.length / 2.0)|pyrepr }}
-_corners_{{ step.index }} = [
-    _start_{{ step.index }} - _u_axis_{{ step.index }} * _hw_{{ step.index }} - _v_axis_{{ step.index }} * _hl_{{ step.index }},
-    _start_{{ step.index }} + _u_axis_{{ step.index }} * _hw_{{ step.index }} - _v_axis_{{ step.index }} * _hl_{{ step.index }},
-    _start_{{ step.index }} + _u_axis_{{ step.index }} * _hw_{{ step.index }} + _v_axis_{{ step.index }} * _hl_{{ step.index }},
-    _start_{{ step.index }} - _u_axis_{{ step.index }} * _hw_{{ step.index }} + _v_axis_{{ step.index }} * _hl_{{ step.index }},
-]
-_tool_face_{{ step.index }} = Part.Face(Part.makePolygon(_corners_{{ step.index }} + [_corners_{{ step.index }}[0]]))
+    _hw_{{ step.index }} = {{ (step.width / 2.0)|pyrepr }}
+    _hl_{{ step.index }} = {{ (step.length / 2.0)|pyrepr }}
+    _corners_{{ step.index }} = [
+        _start_{{ step.index }} - _u_axis_{{ step.index }} * _hw_{{ step.index }} - _v_axis_{{ step.index }} * _hl_{{ step.index }},
+        _start_{{ step.index }} + _u_axis_{{ step.index }} * _hw_{{ step.index }} - _v_axis_{{ step.index }} * _hl_{{ step.index }},
+        _start_{{ step.index }} + _u_axis_{{ step.index }} * _hw_{{ step.index }} + _v_axis_{{ step.index }} * _hl_{{ step.index }},
+        _start_{{ step.index }} - _u_axis_{{ step.index }} * _hw_{{ step.index }} + _v_axis_{{ step.index }} * _hl_{{ step.index }},
+    ]
+    _tool_face_{{ step.index }} = Part.Face(Part.makePolygon(_corners_{{ step.index }} + [_corners_{{ step.index }}[0]]))
 {% endif %}
-{{ step.var }} = doc.addObject("Part::Feature", {{ step.name|pyrepr }})
-{{ step.var }}.Shape = _tool_face_{{ step.index }}.extrude(_normal_{{ step.index }} * ({{ step.extrude_sign|pyrepr }} * ({{ step.extent|pyrepr }} + {{ step.clearance|pyrepr }})))
+    _one_{{ step.index }} = _tool_face_{{ step.index }}.extrude(_normal_{{ step.index }} * ({{ step.extrude_sign|pyrepr }} * ({{ step.extent|pyrepr }} + {{ step.clearance|pyrepr }})))
 {% if step.countersink_diameter %}
 {# 90° countersink: a cone from the clearance plane above the face (radius
    D/2 + clearance) to an apex D/2 below it, so it is exactly D wide at the
    face; fused into the cutting tool. #}
-_cs_r_{{ step.index }} = {{ (step.countersink_diameter / 2.0)|pyrepr }} + {{ step.clearance|pyrepr }}
-_cone_{{ step.index }} = Part.makeCone(_cs_r_{{ step.index }}, 0.0, _cs_r_{{ step.index }}, _start_{{ step.index }}, _normal_{{ step.index }} * {{ step.extrude_sign|pyrepr }})
-{{ step.var }}.Shape = {{ step.var }}.Shape.fuse(_cone_{{ step.index }}).removeSplitter()
+    _cs_r_{{ step.index }} = {{ (step.countersink_diameter / 2.0)|pyrepr }} + {{ step.clearance|pyrepr }}
+    _one_{{ step.index }} = _one_{{ step.index }}.fuse(Part.makeCone(_cs_r_{{ step.index }}, 0.0, _cs_r_{{ step.index }}, _start_{{ step.index }}, _normal_{{ step.index }} * {{ step.extrude_sign|pyrepr }}))
 {% endif %}
+    _tool_{{ step.index }} = _one_{{ step.index }} if _tool_{{ step.index }} is None else _tool_{{ step.index }}.fuse(_one_{{ step.index }})
+{{ step.var }} = doc.addObject("Part::Feature", {{ step.name|pyrepr }})
+{{ step.var }}.Shape = _tool_{{ step.index }}.removeSplitter()
 doc.recompute()
 

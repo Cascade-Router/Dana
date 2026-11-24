@@ -2473,11 +2473,13 @@ def _resolve_strict_target(tool_id: str, key: str, requested: str) -> str:
             )
     consumers = [edge["target"] for edge in dag["edges"] if edge["source"] == live_name]
     if consumers:
+        # Name the current descendant (the living leaf), not just the next
+        # hop, which may itself be superseded: a live model kept naming the
+        # original plate after each hole renamed it.
+        current = resolve_living_leaf(live_name)
         raise RuntimeError(
-            f"{tool_id}: '{live_name}' has already been consumed by a later operation "
-            f"(-> '{consumers[-1]}') and no longer reflects the current geometry. If you mean "
-            f"the current result, target '{consumers[-1]}' explicitly — it will never be "
-            "substituted automatically."
+            f"{tool_id}: '{live_name}' was superseded by '{current}'. Retry using {key}='{current}' "
+            "(never substituted automatically)."
         )
     return live_name
 
@@ -5485,6 +5487,8 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
                 f"diameter ({2 * (radius or 0):g}); radius is the through-hole's, countersink_diameter the cone's at the face",
             }
         extra["countersink_diameter"] = countersink
+    if args.get("positions") not in (None, "", []):
+        extra["positions"] = args.get("positions")
     return engine.create_feature_on_face(
         object_name,
         str(args.get("face") or ""),
@@ -10117,6 +10121,10 @@ def dispatch_tool_call(
         if isinstance(payload, dict) and payload.get("name") and payload.get("path"):
             _object_registry()[str(payload["name"])] = str(payload["path"])
             _record_topology_node(str(payload["name"]), input_object_names)
+            if input_object_names:
+                # The part continues under a new name: say so up front, so the
+                # next call targets it rather than the superseded input.
+                payload["active_body"] = str(payload["name"])
         if call.tool_id in _ASSEMBLY_STATE_TOOL_IDS and isinstance(payload, dict):
             _record_assembly_call(call.tool_id, resolved_arguments, payload)
         if topology_warning and isinstance(payload, dict) and payload.get("ok", True):

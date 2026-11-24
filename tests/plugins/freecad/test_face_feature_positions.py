@@ -1,0 +1,141 @@
+"""Phase 14, Step 2: strict naming kept, the churn around it removed.
+
+Phase 13's live runs cut holes one create_freecad_feature_on_face at a time;
+each call consumes its target and returns a new name, and the model kept
+naming the original plate. Strict refusal stays (no silent redirect), but:
+
+* ``positions`` cuts the same profile at several centres in one call: a
+  4-hole bolt pattern is one boolean and one result name;
+* a successful call that consumed its input says ``active_body``;
+* a superseded name is refused naming the CURRENT descendant and the exact
+  retry, not just the next hop.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dana.core import react_dispatch as rd
+from dana.plugins.freecad import engine
+from dana.plugins.freecad.call_log import CadCallLog
+from dana.session_context import DEFAULT_SESSION_ID, set_session_id
+from dana.tools.schema import ToolCall
+
+trimesh = pytest.importorskip("trimesh")
+pytest.importorskip("manifold3d")
+
+_POLYGON_32 = (32 / (2 * math.pi)) * math.sin(2 * math.pi / 32)
+_BOLTS = [[-42, -22], [42, -22], [42, 22], [-42, 22]]
+_PLATE = {"name": "Plate", "length": 100, "width": 60, "height": 5}
+_PATTERN = {"object_name": "Plate", "face": "top", "shape": "circle", "u": -42, "v": -22, "extent": 5,
+            "operation": "cut", "radius": 2.5, "positions": _BOLTS, "name": "Drilled"}
+
+
+@pytest.fixture(autouse=True)
+def _session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(engine, "_OUTPUT_DIR", tmp_path / "freecad_output")
+    monkeypatch.setattr(rd, "_get_has_plan", lambda *_a, **_k: True)
+    set_session_id(f"positions-{uuid.uuid4().hex[:8]}")
+    yield
+    set_session_id(DEFAULT_SESSION_ID)
+
+
+def _run(cad: Any, log: CadCallLog, tool: str, args: dict[str, Any]) -> Any:
+    return rd.dispatch_tool_call(ToolCall(tool, args), cad, None, call_log=log)
+
+
+def _mock_mesh(name: str) -> Any:
+    from dana.platform import mock
+
+    mesh = trimesh.load(mock._mock_object_registry()[name], force="mesh")
+    mesh.merge_vertices()
+    return mesh
+
+
+def test_a_bolt_pattern_is_one_call_and_one_solid() -> None:
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    result = _run(cad, log, "create_freecad_feature_on_face", _PATTERN)  # (u, v) repeated in positions: counted once
+    assert result.ok, result.payload
+    assert result.payload["name"] == result.payload["active_body"] == "Drilled"
+    mesh = _mock_mesh("Drilled")
+    assert (2 - mesh.euler_number) // 2 == 4  # four through-holes
+    assert float(mesh.volume) == pytest.approx(30000 - 4 * math.pi * 2.5**2 * 5 * _POLYGON_32, rel=1e-6)
+    assert log.records[-1].arguments["positions"] == _BOLTS  # what a rebuild replays
+
+
+def test_positions_sent_as_a_json_string_work_and_bad_ones_say_how() -> None:
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    bad = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": [[1, 2, 3]]})
+    assert bad.ok is False and "positions must be a list of [u, v] pairs" in bad.payload["reason"]
+    good = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": json.dumps(_BOLTS[1:])})
+    assert good.ok, good.payload
+    assert (2 - _mock_mesh("Drilled").euler_number) // 2 == 4
+
+
+def test_a_rebuild_moves_every_hole_of_the_pattern() -> None:
+    from dana.platform.mock import MockFreeCADEngine
+    from dana.plugins.freecad.rebuild import parameter_table, rebuild_mock
+    from dana.session_context import get_session_id
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    assert _run(cad, log, "create_freecad_feature_on_face", _PATTERN).ok
+    geometry = frozenset({"create_freecad_box", "create_freecad_feature_on_face"})
+    ids = {p["label"]: p["id"] for p in parameter_table(log.records, geometry)["params"]}
+    result = rebuild_mock(log, {ids["Plate top feature.radius"]: 3}, session_id=get_session_id(), engine=cad,
+                          handlers=rd.TOOL_HANDLERS, geometry_tool_ids=geometry)
+    assert result["ok"], result
+    assert float(_mock_mesh("Drilled").volume) == pytest.approx(30000 - 4 * math.pi * 9 * 5 * _POLYGON_32, rel=1e-6)
+
+
+def test_a_superseded_name_is_refused_naming_the_current_descendant() -> None:
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    one = {**_PATTERN, "positions": None, "name": "Hole1"}
+    assert _run(cad, log, "create_freecad_feature_on_face", one).ok
+    assert _run(cad, log, "create_freecad_feature_on_face", {**one, "object_name": "Hole1", "u": 42,
+                                                             "name": "Hole2"}).ok
+    stale = _run(cad, log, "create_freecad_feature_on_face", {**one, "u": 0, "name": "Hole3"})
+    assert stale.ok is False
+    # Two hops on: the plate is now Hole2, not Hole1.
+    assert "'Plate' was superseded by 'Hole2'. Retry using object_name='Hole2'" in stale.payload["reason"]
+
+
+def test_the_ir_renders_one_tool_for_every_centre() -> None:
+    from dana.plugins.freecad import ir
+
+    steps = ir.unroll_composite(ir.get_composite_ir("create_freecad_feature_on_face"), dict(_PATTERN))
+    assert steps[0]["extra_positions"] == _BOLTS[1:]
+    script = ir.render_ir_script(steps, doc_mode="new", final_var=steps[-1]["var"], marker="OK")
+    assert "for _du, _dv in _centres_" in script and ".fuse(_one_" in script
+
+
+@pytest.mark.e2e
+@pytest.mark.skipif(engine.detect_freecadcmd() is None, reason="real FreeCADCmd not found")
+def test_freecad_cuts_the_whole_pattern_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dana.platform.win32 import RealFreeCADEngine
+
+    monkeypatch.setenv("DANA_HEADLESS", "true")
+    monkeypatch.delenv("DANA_OS_DRY_RUN", raising=False)
+    cad, log = RealFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    result = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "countersink_diameter": 9})
+    assert result.ok, result.payload
+    # Each 90° countersink: a frustum 9 -> 5 mm across over 2 mm, less the hole's share of it.
+    exact = 30000 - 4 * math.pi * 2.5**2 * 5 - 4 * (math.pi * 2 / 3 * (4.5**2 + 4.5 * 2.5 + 2.5**2) - math.pi * 2.5**2 * 2)
+    assert result.payload["geometry"]["volume"] == pytest.approx(exact, rel=1e-6)
+    assert result.payload["active_body"] == "Drilled"

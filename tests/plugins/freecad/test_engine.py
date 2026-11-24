@@ -403,7 +403,8 @@ def test_feature_on_face_composite_resolves_to_face_profile_and_boolean_steps():
         steps, doc_mode="session", session_path="session.FCStd", final_var=steps[-1]["var"], marker="OK",
     )
     assert "App.openDocument" in script
-    assert "isinstance(_nearest_1.Surface, Part.Plane)" in script
+    # The flat face that contains the feature point (Phase 14), not the nearest centre of mass.
+    assert "_on_face_1 = [" in script and "isinstance(f.Surface, Part.Plane)" in script
     assert "Part.Circle(_start_1, _normal_1, 6.0)" in script
     compile(script, "<generated>", "exec")
 
