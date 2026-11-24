@@ -101,3 +101,34 @@ def test_pyramid_pipe_and_helix_build_in_the_session_document_and_rebuild() -> N
     elbow = json.loads(engine.get_bounding_box(str(live), "Elbow"))
     assert spire["z_max"] == pytest.approx(45.0)
     assert elbow["z_max"] == pytest.approx(6.0)  # the tube is now 6 mm in radius
+
+
+def test_moving_a_hole_cylinder_rebuilds_the_cut_in_freecad() -> None:
+    """Phase 13: a box's or cylinder's placement_x/y/z is a parameter, and
+    the rebuild replays the boolean that consumed the moved cylinder."""
+    from dana.platform.win32 import RealFreeCADEngine
+
+    log = CadCallLog()
+    cad, control = RealFreeCADEngine(), get_control_plane()
+    for tool, args in (
+        ("create_freecad_box", {"name": "Plate", "length": 60, "width": 40, "height": 5}),
+        ("create_freecad_cylinder", {"name": "Hole", "radius": 3, "height": 7, "placement_x": 10,
+                                     "placement_y": 20, "placement_z": -1}),
+        ("perform_freecad_boolean", {"operation": "cut", "base_object": "Plate", "tool_object": "Hole",
+                                     "name": "Cut"}),
+    ):
+        assert rd.dispatch_tool_call(ToolCall(tool, args), cad, control, call_log=log).ok, tool
+
+    live = engine._session_document_path()
+    geometry = frozenset({"create_freecad_box", "create_freecad_cylinder", "perform_freecad_boolean"})
+    ids = {p["label"]: p["id"] for p in rb.parameter_table(log.records, geometry)["params"]}
+    result = rb.rebuild(
+        log, {ids["Hole.placement_x"]: 45},
+        session_path=live, geometry_tool_ids=geometry, run_script=engine._run_freecad_script,
+        ok_marker=engine._OK_MARKER, backup=engine._backup_session_document, timeout=180,
+    )
+    assert result["ok"], result
+    hole = json.loads(engine.get_bounding_box(str(live), "Hole"))
+    assert hole["x_min"] == pytest.approx(42.0)  # centre 45, radius 3
+    assert log.records[1].result["placement"][0] == 45  # later rebuilds and macros keep it
+    assert result["bounding_box"][3] == pytest.approx(60.0)  # the cut plate, not the hole

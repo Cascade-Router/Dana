@@ -36,16 +36,26 @@ from dana.plugins.freecad.skill_compiler import DEFAULT_PARAMETER_FIELDS, classi
 # Editable fields per step kind: the skill compiler's defaults, plus the
 # create_freecad_feature_on_face profile (radius/width/length/extent/u/v)
 # and the swept/faceted primitives.
+# A box's or cylinder's position, named like the create call's arguments.
+# The IR step keeps one ``placement`` tuple; plan_rebuild spreads it into
+# these fields and _apply_overrides folds an edit back in. Without them,
+# "re-space the holes" on cylinder-cut holes had no zero-token route, and a
+# live model looped on modify_freecad_parameter(Placement).
+PLACEMENT_FIELDS = ("placement_x", "placement_y", "placement_z")
+_PLACED_KINDS = frozenset({"box", "cylinder"})
+
 _EDITABLE_FIELDS: dict[str, tuple[str, ...]] = {
     **DEFAULT_PARAMETER_FIELDS,
     # Positions and a rotation on top of the compiler's dimensional defaults.
+    "box": (*DEFAULT_PARAMETER_FIELDS["box"], *PLACEMENT_FIELDS),
+    "cylinder": (*DEFAULT_PARAMETER_FIELDS["cylinder"], *PLACEMENT_FIELDS),
     "face_profile": (*DEFAULT_PARAMETER_FIELDS["face_profile"], "u", "v"),
     "helix": (*DEFAULT_PARAMETER_FIELDS["helix"], "angle_offset"),
 }
 
-# Fields that may be zero or negative (positions on a face, a rotation);
-# every other editable field is a size or count and must be positive.
-_SIGNED_FIELDS = frozenset({"u", "v", "angle_offset"})
+# Fields that may be zero or negative (positions, a rotation); every other
+# editable field is a size or count and must be positive.
+_SIGNED_FIELDS = frozenset({"u", "v", "angle_offset", *PLACEMENT_FIELDS})
 _COUNT_FIELDS = frozenset({"occurrences"})
 
 # Kinds whose edge/face selection is by an absolute centroid captured at the
@@ -98,6 +108,10 @@ def plan_rebuild(records: list[CadCallRecord], geometry_tool_ids: frozenset[str]
             if rec.tool_id in geometry_tool_ids:
                 unsupported.append(rec.tool_id)
             continue  # status/export/planning calls don't change geometry
+        for step in new_steps:
+            if step.get("kind") in _PLACED_KINDS and isinstance(step.get("placement"), (list, tuple)):
+                for field, value in zip(PLACEMENT_FIELDS, step["placement"]):
+                    step[field] = float(value)
         steps.extend(new_steps)
         record_of_step.extend([i] * len(new_steps))
     return RebuildPlan(steps, record_of_step, sorted(set(unsupported)))
@@ -208,6 +222,10 @@ def _apply_overrides(
         original.setdefault((record_index, field), plan.steps[positions[0]][field])
         for pos in positions:
             plan.steps[pos][field] = value
+            if field in PLACEMENT_FIELDS:  # the step renders from its placement tuple
+                placement = list(plan.steps[pos]["placement"])
+                placement[PLACEMENT_FIELDS.index(field)] = value
+                plan.steps[pos]["placement"] = tuple(placement)
             if plan.steps[pos]["kind"] == "pipe" and field == "pipe_radius":
                 plan.steps[pos]["arc_radius"] = ir.pipe_arc_radius(value)  # the bend follows the radius
         applied[(record_index, field)] = value
@@ -224,6 +242,13 @@ def _write_back(rec: CadCallRecord, field: str, value: float, original: float | 
         baseline[field] = original
     arguments = dict(rec.arguments)
     result = dict(rec.result)
+    if field in PLACEMENT_FIELDS:
+        # The mock replays the arguments, FreeCAD's IR the result's placement.
+        arguments[field] = value
+        placement = list(result.get("placement") or (0.0, 0.0, 0.0))
+        placement[PLACEMENT_FIELDS.index(field)] = value
+        result["placement"] = placement
+        return replace(rec, arguments=arguments, result=result, baseline=baseline)
     if field in arguments or not result.get("dimensions"):
         arguments[field] = value
     dims = result.get("dimensions")

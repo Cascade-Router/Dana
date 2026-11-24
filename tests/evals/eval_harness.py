@@ -637,13 +637,21 @@ def _task5_checks(run: Run) -> list[Check]:
 
 # --- Task 6: a second turn edits what the first built -------------------------------
 
-_PARAMETER_RE = re.compile(r"(?P<label>[\w.]+)=(?P<value>[-\d.]+)[^;\[\n]*\[(?P<id>[\w.]+)\]")
+# "[3] Hole: radius=4 height=10 placement_x=20": one line per call (Phase 13).
+_PARAMETER_GROUP_RE = re.compile(r"^\[(?P<call>\d+)\] (?P<title>[^:]+): (?P<fields>.+)$", re.M)
 
 
 def _prompt_parameters(system_prompt: str) -> dict[str, tuple[float, str]]:
-    """``label -> (value, id)`` from the "## Current CAD model" block."""
+    """``label -> (value, id)`` from the "## Current CAD model" block, where
+    label is "<title>.<field>" and id "<call>.<field>"."""
     block = system_prompt.split("## Current CAD model", 1)[-1] if "## Current CAD model" in system_prompt else ""
-    return {m["label"]: (float(m["value"]), m["id"]) for m in _PARAMETER_RE.finditer(block.split("\n## ", 1)[0])}
+    found: dict[str, tuple[float, str]] = {}
+    for group in _PARAMETER_GROUP_RE.finditer(block.split("\n## ", 1)[0]):
+        for item in group["fields"].split():
+            field, _, value = item.partition("=")
+            if value:
+                found[f"{group['title']}.{field}"] = (float(value), f"{group['call']}.{field}")
+    return found
 
 
 def _cad_state_section(system_prompt: str) -> str:
@@ -689,9 +697,9 @@ def _task6_checks(run: Run) -> list[Check]:
               str(params.get("Plate.length"))),
         Check("turn 2 sees the hole radius (4) and its id", params.get("Hole.radius", (None,))[0] == 4.0,
               str(params.get("Hole.radius"))),
-        Check("CAD state block lists the objects", "Objects:" in section and "Bracket" in section, section[:80]),
+        Check("CAD state block lists the standing solid", "Solids: Bracket" in section, section[:80]),
         Check("its boxes follow the UI rebuild (Bracket 60×30×10)", "Bracket 60×30×10 from (0, 0, 0) to (60, 30, 10)" in section,
-              section.split("Objects:", 1)[-1][:120]),
+              section.split("Solids:", 1)[-1][:120]),
         Check("CAD state block <= 200 tokens", 0 < rd._count_tokens(section) <= 200, str(rd._count_tokens(section))),
         Check("update_cad_parameters offered without loading it",
               "update_cad_parameters" not in run.model.loaded),

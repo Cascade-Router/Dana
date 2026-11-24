@@ -1028,53 +1028,75 @@ def _bbox_text(bbox: Any) -> str:
     return f"{'×'.join(num(v) for v in size)} from ({', '.join(num(v) for v in lo)}) to ({', '.join(num(v) for v in hi)})"
 
 
+def _parameter_groups(params: list[dict[str, Any]]) -> list[str]:
+    """``[3] hole_cylinder_1: radius=4 height=10 placement_x=20 placement_y=25``:
+    one line per call, keyed by the id prefix, so every editable value fits
+    the block (one "label=value mm [id]" item per field hid most of a
+    model's parameters behind "+7 more"). The shown names are the id's field
+    names, so "<call>.<field>" is always a valid id. A zero placement is
+    left out; the header says boxes and cylinders take it."""
+    from dana.plugins.freecad.rebuild import PLACEMENT_FIELDS
+
+    groups: dict[str, list[str]] = {}
+    titles: dict[str, str] = {}
+    for p in params:
+        call, _, field = str(p["id"]).partition(".")
+        title, _, label_field = str(p["label"]).rpartition(".")
+        titles.setdefault(call, f"{title} {label_field}" if label_field and label_field != field else title)
+        if field in PLACEMENT_FIELDS and float(p["value"]) == 0.0:
+            groups.setdefault(call, [])
+            continue
+        unit = "" if p["unit"] in ("", "mm") else f" {p['unit']}"
+        groups.setdefault(call, []).append(f"{field}={float(p['value']):g}{unit}")
+    return [f"[{call}] {titles[call]}: {' '.join(items)}" for call, items in groups.items() if items]
+
+
 def _cad_state_block(session: dict[str, Any]) -> str:
-    """What this session's model is right now, for the system prompt: object
-    names with bounding boxes, and the editable parameters with their
-    CURRENT values (after any Parameters-tab rebuild between turns). A new
-    turn starts from [system, user] only, so without this turn 2 can't see
-    what turn 1 built. Kept within _CAD_STATE_MAX_TOKENS: the newest objects
-    and the first parameters are kept, the rest summarized as "+N more"."""
+    """What this session's model is right now, for the system prompt: the
+    standing solids with their bounding boxes, and every editable parameter
+    with its CURRENT value (after any Parameters-tab rebuild between turns),
+    grouped by call. A new turn starts from [system, user] only, so without
+    this turn 2 can't see what turn 1 built. Kept within
+    _CAD_STATE_MAX_TOKENS: the oldest solids and the last calls' parameters
+    give way first, summarized as "+N"."""
     from dana.core.react_dispatch import _count_tokens
+    from dana.plugins.freecad.call_log import loose_solids
     from dana.plugins.freecad.rebuild import parameter_table
 
     call_log = session.get("call_log")
     records = call_log.records if call_log else []
     if not records:
         return ""
-    boxes: dict[str, str] = {}
-    for rec in records:
-        name = rec.result.get("name") if rec.ok and isinstance(rec.result, dict) else None
-        text = _bbox_text(rec.result.get("bounding_box")) if name else ""
-        if name and text:
-            boxes.pop(str(name), None)
-            boxes[str(name)] = text  # re-inserted: newest last
+    # Only the solids still standing: a consumed helper (a hole's cylinder)
+    # is no longer a part, and listing every one crowded parameters out.
+    solids = [f"{s['name']} {_bbox_text(s['bounding_box'])}".rstrip() for s in loose_solids(records)]
     table = parameter_table(records, _REBUILD_GEOMETRY_TOOLS)
-    params = [f"{p['label']}={p['value']:g}{' ' + p['unit'] if p['unit'] else ''} [{p['id']}]" for p in table["params"]]
-    if not boxes and not params:
+    groups = _parameter_groups(table["params"])
+    if not solids and not groups:
         return ""
-    objects = [f"{name} {text}" for name, text in boxes.items()]
 
-    def render(objs: list[str], hidden_objs: int, prms: list[str], hidden_prms: int) -> str:
+    def render(sols: list[str], hidden_sols: int, grps: list[str], hidden_grps: int) -> str:
         lines = ["## Current CAD model (live; trust this over earlier turns)"]
-        if objs or hidden_objs:
-            lines.append("Objects: " + "; ".join(([f"+{hidden_objs} older"] if hidden_objs else []) + objs))
+        if sols or hidden_sols:
+            lines.append("Solids: " + "; ".join(([f"+{hidden_sols} older"] if hidden_sols else []) + sols))
         if table["reason"]:
             lines.append("Parameters can't be edited: some steps have no replay.")
-        elif prms or hidden_prms:
-            lines.append("Parameters: " + "; ".join(prms + ([f"+{hidden_prms} more"] if hidden_prms else [])))
-            lines.append(f"Change these with {PARAMETER_EDIT_TOOL_ID}, not a new build.")
+        elif grps or hidden_grps:
+            lines.append("Parameters by call, id = <call>.<field> (boxes/cylinders also take placement_x/y/z, 0 if unlisted):")
+            lines.extend(grps)
+            if hidden_grps:
+                lines.append(f"+{hidden_grps} more calls (an unknown id's error lists every parameter)")
+            lines.append(f'Change them with {PARAMETER_EDIT_TOOL_ID}(overrides={{"<id>": value}}), not a new build.')
         return "\n".join(lines)
 
-    objs, prms = list(objects), list(params)
-    text = render(objs, 0, prms, 0)
-    while _count_tokens(text) > _CAD_STATE_MAX_TOKENS and (objs or prms):
-        # Trim the longer list first; objects lose their oldest entries.
-        if prms and (len(prms) >= len(objs) or not objs):
-            prms.pop()
+    sols, grps = list(solids), list(groups)
+    text = render(sols, 0, grps, 0)
+    while _count_tokens(text) > _CAD_STATE_MAX_TOKENS and (sols or grps):
+        if grps and (len(grps) >= len(sols) or not sols):
+            grps.pop()
         else:
-            objs.pop(0)
-        text = render(objs, len(objects) - len(objs), prms, len(params) - len(prms))
+            sols.pop(0)
+        text = render(sols, len(solids) - len(sols), grps, len(groups) - len(grps))
     return text
 
 

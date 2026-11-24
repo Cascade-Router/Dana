@@ -40,8 +40,10 @@ def test_block_lists_objects_and_current_parameter_values() -> None:
     log = CadCallLog()
     _box(log, "Plate", 40)
     block = server._cad_state_block(_session(log))
-    assert "Plate 40×30×10 from (0, 0, 0) to (40, 30, 10)" in block
-    assert "Plate.length=40 mm [0.length]" in block
+    assert "Solids: Plate 40×30×10 from (0, 0, 0) to (40, 30, 10)" in block
+    # One line per call; ids are <call>.<field>; a zero placement is implied.
+    assert "[0] Plate: length=40 width=30 height=10\n" in block
+    assert "placement_x/y/z, 0 if unlisted" in block
     assert "update_cad_parameters" in block
 
 

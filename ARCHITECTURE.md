@@ -145,7 +145,9 @@ The agent reaches the same rebuild through `update_cad_parameters`
 ({parameter id or label: value}); `dana.api.server` intercepts it (it needs
 the session's call log) and runs `_perform_rebuild`, so object names, the
 mesh and the Parameters tab stay in step. It is offered in every CAD phase
-once the session has geometry.
+once the session has geometry. Editable: sizes, face-feature `u`/`v`, and a
+box's or cylinder's `placement_x/y/z` (moving a hole's cylinder re-cuts every
+boolean and fillet built on it).
 
 ### Turn 2 and later
 
@@ -153,9 +155,15 @@ A turn starts from [system, user] only. A final reply that asks the user
 nothing closes a plan still holding unfinished tasks, so an earlier
 request's leftovers never drive the next one. Every CAD turn's system prompt
 therefore carries "## Current CAD model" (`server._cad_state_block`, at most
-200 tokens): object names with bounding boxes and the editable parameters
-with their current values and ids, including any Parameters-tab rebuild
-since the last turn. A rebuild refreshes the records' bounding boxes for
+200 tokens): the standing solids with bounding boxes, and every editable
+parameter's current value grouped by call (`[3] Hole: radius=4
+placement_x=20`; the id is `3.radius`; a zero placement is left out),
+including any Parameters-tab rebuild since the last turn.
+
+A final reply is sent back (twice at most) while the session holds several
+solids the user didn't ask for: helper bodies must be cut or fused. A pocket
+on a plain Part solid fails fast toward `create_freecad_feature_on_face`,
+which also cuts slots and (`countersink_diameter`) 90° countersinks. A rebuild refreshes the records' bounding boxes for
 this (FreeCAD: the final solid's; stale ones after the first change are
 dropped).
 
