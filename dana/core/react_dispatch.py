@@ -2489,6 +2489,49 @@ def _consumer_of(dag: dict[str, Any], name: str) -> str | None:
     return found[-1] if found else None
 
 
+def _recorded_bounds(call_log: Any, name: str) -> list[float] | None:
+    """``[xmin, ymin, zmin, xmax, ymax, zmax]`` from the latest successful
+    call that produced ``name`` (records read duck-typed: core does not import
+    the plugin's CadCallLog). None when unknown (no log, or a rebuild dropped
+    a stale box)."""
+    for rec in reversed(list(getattr(call_log, "records", None) or [])):
+        result = rec.result if isinstance(getattr(rec, "result", None), dict) else {}
+        if not rec.ok or result.get("name") != name:
+            continue
+        box = result.get("bounding_box")
+        if isinstance(box, (list, tuple)) and len(box) == 6:
+            return [float(v) for v in box]
+        if isinstance(box, dict) and all(k in box for k in ("xmin", "ymin", "zmin", "xlen", "ylen", "zlen")):
+            lo = [float(box["xmin"]), float(box["ymin"]), float(box["zmin"])]
+            return [*lo, *(a + float(box[k]) for a, k in zip(lo, ("xlen", "ylen", "zlen")))]
+        return None
+    return None
+
+
+def _edge_notch_warning(call_log: Any, base: str, tool: str) -> str | None:
+    """A cut whose cutter only partly overlaps the part along an axis it does
+    not span: it notched an edge rather than making a hole inside. Phase 13's
+    live run B: a hole cylinder at y = 0 on a plate from y = 0 to 50 removed
+    half its volume and "succeeded". A through-hole that overshoots the plate
+    spans that axis and is not flagged."""
+    part, cutter = _recorded_bounds(call_log, base), _recorded_bounds(call_log, tool)
+    if part is None or cutter is None:
+        return None
+    eps = 1e-6
+    for i, axis in enumerate("xyz"):
+        p_lo, p_hi, c_lo, c_hi = part[i], part[i + 3], cutter[i], cutter[i + 3]
+        inside = c_lo >= p_lo - eps and c_hi <= p_hi + eps
+        spans = c_lo <= p_lo + eps and c_hi >= p_hi - eps
+        if not inside and not spans and c_hi > p_lo and c_lo < p_hi:
+            return (
+                f"The cutter '{tool}' only partly overlaps '{base}' along {axis} (cutter {axis} {c_lo:g}..{c_hi:g}, "
+                f"part {axis} {p_lo:g}..{p_hi:g}): it notched an edge, not a hole inside. A box is placed by its "
+                "minimum corner (it spans placement_x to placement_x + length), not its centre; a cylinder by the "
+                "centre of its base."
+            )
+    return None
+
+
 def _exclusive_lineage(name: str) -> list[str]:
     """``name`` and every object it was built from that nothing else uses,
     leaf first. Deleting a boolean's result in FreeCAD un-hides its
@@ -10125,6 +10168,13 @@ def dispatch_tool_call(
                 # The part continues under a new name: say so up front, so the
                 # next call targets it rather than the superseded input.
                 payload["active_body"] = str(payload["name"])
+            if call.tool_id == "perform_freecad_boolean" and str(resolved_arguments.get("operation")).lower() == "cut":
+                notch = _edge_notch_warning(
+                    call_log, str(resolved_arguments.get("base_object") or ""),
+                    str(resolved_arguments.get("tool_object") or ""),
+                )
+                if notch:
+                    payload["warning"] = notch
         if call.tool_id in _ASSEMBLY_STATE_TOOL_IDS and isinstance(payload, dict):
             _record_assembly_call(call.tool_id, resolved_arguments, payload)
         if topology_warning and isinstance(payload, dict) and payload.get("ok", True):

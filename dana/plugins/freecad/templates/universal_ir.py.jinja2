@@ -216,6 +216,19 @@ for _s in _shapes_{{ step.index }}:
     _s.Visibility = False
 {% endif %}
 doc.recompute()
+{% if step.operation == "cut" %}
+{# Phase 14: a cut that removed no material fails here, before the session
+   document is saved (the engine restores its backup), naming both boxes. #}
+if _base_{{ step.index }}.Shape.Volume - {{ step.var }}.Shape.Volume <= 1e-6:
+    def _span(_b):
+        return "x %g..%g, y %g..%g, z %g..%g" % (_b.XMin, _b.XMax, _b.YMin, _b.YMax, _b.ZMin, _b.ZMax)
+    raise RuntimeError(
+        "cutting '" + _tool_{{ step.index }}.Name + "' from '" + _base_{{ step.index }}.Name + "' removed no material: "
+        "the cutter spans " + _span(_tool_{{ step.index }}.Shape.BoundBox) + " and the part "
+        + _span(_base_{{ step.index }}.Shape.BoundBox) + ". A box is placed by its minimum corner (it spans "
+        "placement_x to placement_x + length), not its centre; a cylinder by the centre of its base."
+    )
+{% endif %}
 # Boolean Assembly Inheritance: if this boolean's primary input (base_object
 # -- for a multi-object union/intersect, the first name in objects) was a
 # member of an App::Part assembly, add this boolean's own RESULT into that

@@ -17,6 +17,18 @@ _normal_{{ step.index }} = App.Vector{{ step.normal|pyrepr }}
 _u_axis_{{ step.index }} = App.Vector{{ step.u_axis|pyrepr }}
 _v_axis_{{ step.index }} = App.Vector{{ step.v_axis|pyrepr }}
 _center_{{ step.index }} = _origin_{{ step.index }} + _u_axis_{{ step.index }} * {{ step.u|pyrepr }} + _v_axis_{{ step.index }} * {{ step.v|pyrepr }}
+{# Every centre must lie on the face: (u, v) are mm from its centre, and a
+   live model sent corner-based values (Phase 14). #}
+_half_u_{{ step.index }} = abs(_u_axis_{{ step.index }}.x * bb.XLength + _u_axis_{{ step.index }}.y * bb.YLength + _u_axis_{{ step.index }}.z * bb.ZLength) / 2.0
+_half_v_{{ step.index }} = abs(_v_axis_{{ step.index }}.x * bb.XLength + _v_axis_{{ step.index }}.y * bb.YLength + _v_axis_{{ step.index }}.z * bb.ZLength) / 2.0
+for _cu, _cv in [({{ step.u|pyrepr }}, {{ step.v|pyrepr }})] + {{ (step.extra_positions or [])|pyrepr }}:
+    if abs(_cu) > _half_u_{{ step.index }} + 1e-6 or abs(_cv) > _half_v_{{ step.index }} + 1e-6:
+        raise RuntimeError(
+            "centre (u, v) = (%g, %g) is off the %s face of '%s'. u and v are mm from the face's centre, which is "
+            "at (%g, %g, %g): u must be in [%g, %g], v in [%g, %g]." % (
+                _cu, _cv, {{ step.face|pyrepr }}, {{ step.object_name|pyrepr }},
+                _origin_{{ step.index }}.x, _origin_{{ step.index }}.y, _origin_{{ step.index }}.z,
+                -_half_u_{{ step.index }}, _half_u_{{ step.index }}, -_half_v_{{ step.index }}, _half_v_{{ step.index }}))
 {# The flat face that CONTAINS the feature point, not the face whose centre
    of mass is nearest it: for a hole 8 mm from a corner that was a side face,
    and FreeCAD refused every corner bolt pattern (found in Phase 14). #}

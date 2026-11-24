@@ -643,6 +643,28 @@ def _resolve_mock_name(name: str | None) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _span_text(bounds: Sequence[float]) -> str:
+    """"x 36..44, y -4..4, z 0..8" from [xmin, ymin, zmin, xmax, ymax, zmax]."""
+    return ", ".join(f"{axis} {bounds[i]:g}..{bounds[i + 3]:g}" for i, axis in enumerate("xyz"))
+
+
+# Said after every missed cut: Phase 13's live run B put its hole cylinders
+# at x = +-40, y = 0, as if the plate were centred on the origin.
+PLACEMENT_REMINDER = (
+    "A box is placed by its minimum corner (it spans placement_x to placement_x + length), "
+    "not its centre; a cylinder by the centre of its base."
+)
+
+
+def missed_cut_error(op: str, base_name: str, tool_name: str, base_bounds: Sequence[float],
+                     tool_bounds: Sequence[float]) -> str:
+    """The refusal for a cut that removed no material, both boxes named."""
+    return (
+        f"{op}: cutting '{tool_name}' from '{base_name}' removed no material: the cutter spans "
+        f"{_span_text(tool_bounds)} and the part {_span_text(base_bounds)}. {PLACEMENT_REMINDER}"
+    )
+
+
 def _fresh_mock_name(base: str) -> str:
     """A default result name the way FreeCAD makes one: ``Cut``, then
     ``Cut001``, ``Cut002``. Reusing ``Cut`` for a second default-named cut
@@ -859,6 +881,9 @@ class MockFreeCADEngine(BaseCADEngine):
                 ),
             }
 
+        if op == "cut" and abs(float(meshes[0].volume)) - abs(float(mesh.volume)) <= 1e-6:
+            return {"ok": False, "error": missed_cut_error(
+                "apply_boolean", object_names[0], object_names[1], _bbox(meshes[0]), _bbox(meshes[1]))}
         out_path = _mesh_output_path(resolved_name)
         mesh.export(out_path)
         _mock_object_registry()[resolved_name] = str(out_path)
@@ -2721,8 +2746,19 @@ class MockFreeCADEngine(BaseCADEngine):
         normal = np.array(_MOCK_FACE_NORMAL[face_key])
         u_axis = np.array(_MOCK_FACE_U_AXIS[face_key])
         v_axis = np.array(_MOCK_FACE_V_AXIS[face_key])
-        centre_points = [face_origin + u_axis * float(cu) + v_axis * float(cv)
-                         for cu, cv in [(float(u), float(v)), *extra_positions]]
+        centres = [(float(u), float(v)), *extra_positions]
+        half_u = abs(float(np.dot(u_axis, hi - lo))) / 2.0
+        half_v = abs(float(np.dot(v_axis, hi - lo))) / 2.0
+        off_face = [(cu, cv) for cu, cv in centres if abs(cu) > half_u + 1e-6 or abs(cv) > half_v + 1e-6]
+        if off_face:
+            cu, cv = off_face[0]
+            return {"ok": False, "error": (
+                f"create_feature_on_face: centre (u, v) = ({cu:g}, {cv:g}) is off the {face_key} face of "
+                f"'{object_name}'. u and v are mm from the face's centre, which is at "
+                f"({', '.join(f'{c:g}' for c in face_origin)}): u must be in [{-half_u:g}, {half_u:g}], "
+                f"v in [{-half_v:g}, {half_v:g}]."
+            )}
+        centre_points = [face_origin + u_axis * cu + v_axis * cv for cu, cv in centres]
 
         clearance = _MOCK_FACE_FEATURE_CLEARANCE
         push_sign = 1.0 if op == "cut" else -1.0
@@ -2766,6 +2802,9 @@ class MockFreeCADEngine(BaseCADEngine):
         try:
             result_mesh = getattr(base_mesh, mesh_ops[op])(tool_mesh)
             engine_note = _MOCK_NOTE_CAD
+            if op == "cut" and abs(float(base_mesh.volume)) - abs(float(result_mesh.volume)) <= 1e-6:
+                return {"ok": False, "error": missed_cut_error(
+                    "create_feature_on_face", object_name, "the feature", _bbox(base_mesh), _bbox(tool_mesh))}
         except BaseException:  # noqa: BLE001 — boolean engine unavailable in this container
             result_mesh = base_mesh
             engine_note = f"{_MOCK_NOTE_CAD}; boolean engine unavailable, returned base unmodified"
