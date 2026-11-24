@@ -1605,6 +1605,11 @@ class MockFreeCADEngine(BaseCADEngine):
         dims = {"height": float(height), "plane": str(plane).upper(), "segment_count": len(segments)}
         out_path = _mesh_output_path(name)
         mesh.export(out_path)
+        # Registered like every other created solid: without this, a
+        # boolean, fillet or topology query on the extrusion failed with "no
+        # object named ..." on the mock while FreeCAD (whose document holds
+        # it) succeeded.
+        _register_mock_object(name, out_path, placement)
 
         caveats = []
         if has_arc:

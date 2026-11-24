@@ -125,11 +125,23 @@ After the fixes, three consecutive runs built the correct 11,500.57 mm³ solid i
 
 **Two turns, $0.00.** OpenRouter has since pulled that model; on `nemotron-3.5-lightning:free`, turn 1 built the plate, the user lengthened it to 60 mm in the Parameters tab, and turn 2 asked "Change the hole radius to 6 mm". The first run changed the radius but then re-ran turn 1's unfinished plan and cut a second hole. Four fixes followed: the edit tool offered in every CAD phase (it had been missing mid-plan), a final reply closing an unfinished plan, a cylinder's placement described as its centre "not a bounding-box corner", and the state block giving both corners of each box. Three consecutive runs then made the change with one `update_cad_parameters` call: 60 × 30 × 10 mm, 16,876.28 mm³ as expected, at most 1,999 tool-schema tokens per turn.
 
+### 5.3 Live benchmark
+
+One part is an anecdote, so the live checks became a committed benchmark (`scripts/live_check.py`): 12 parts in three tiers. Tier 1 is baseline parts (a plate with a bolt pattern, an L-bracket with a gusset, a flanged spacer, a shaft collar). Tier 2 is multi-feature parts (an enclosure base with standoffs, lip and side cutout, a sensor bracket with countersunk holes and a slot, a cable clamp with a cross channel and fillets, a NEMA 17 plate). Tier 3 is two- and three-turn revisions (thicken an open box's walls and floor by 1.5 mm, re-space two holes while keeping the fillets, add a front-face pocket and then open the bore, go from four bolt holes to six and then thicken the flange). Every turn is scored by code. Every LLM call must stay within the 2,000-token tool budget. The final solids, taken from the session's call log, are measured for sorted extents, volume range, solid count, through-holes (mesh genus), hole diameters, positions and bolt circle in a cross-section, and point probes. The probes catch what volume cannot: a wall thickened on one side only has the same volume as the correct part. Fillets and chamfers, which the mock leaves sharp, are checked in the part's build lineage. STEP and STL exports must be non-empty, and FreeCAD must read the STEP back as valid solids of the same volume. Each case carries a scripted reference solution that pytest plays offline through the real loop; all 12 pass, so every assertion is satisfiable. Routing is pinned to the model under test, with no fallback to another provider. Tools that always ask for approval (model-written FreeCAD scripts) are denied, since nobody is there to approve them.
+
+Writing the reference solutions found one more mock defect: `create_freecad_sketch_extrude` never registered its solid, so it could not be fused or measured on the mock (fixed).
+
+**Baseline, `nemotron-3.5-lightning:free`, $0.00** (one case per tier, 88 LLM calls, 409 s): 0 of 3 cases passed and 1 of 4 turns passed. No call exceeded the 2,000-token budget (maximum 1,999). Tier 3's first turn was exact: a 120 × 50 × 8 mm plate, holes 80 mm apart, a 2 mm fillet in the lineage, 47,200.91 mm³, in 10 calls. The failures fall into three patterns:
+
+- **Loose solids.** Every failing turn ended with 2–4 separate solids: tool bodies never cut (countersinks modelled as cylinders sitting on the plate), a second plate padded from a sketch instead of a hole cut, a slot cut from the original block rather than the latest result (which dropped both holes), and stray primitives made during an edit. The model's final reply did not mention any of them.
+- **The wrong route to a hole.** For the mounting plate the model never used `create_freecad_feature_on_face`. It tried a PartDesign sketch and pocket on a Part box (a pocket needs a Body), retried the sketch geometry format, and hit the 30-iteration cap.
+- **Edits Dana cannot express as parameters.** Re-spacing holes built from placed cylinders needs a placement change. `update_cad_parameters` exposes sizes (and face-feature `u`/`v`), not primitive placements, so the model called `modify_freecad_parameter(Placement)` until the repeated-call guard stopped it.
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. Live checks so far use one part (a paid run, single-turn and two-turn free-tier runs).
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its baseline is one free model on three cases, run once; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
@@ -146,4 +158,4 @@ After the fixes, three consecutive runs built the correct 11,500.57 mm³ solid i
 | Macro export, skills, rebuild | `py_export.py`, `skill_compiler.py`, `rebuild.py` |
 | Manufacturing | `dana/plugins/manufacturing/`, `dana/plugins/freecad/printability.py`, `techdraw_export.py`, `dana/tools/urdf_builder.py` |
 | Mock engine | `dana/platform/mock.py` |
-| Evaluation | `tests/evals/eval_harness.py`, `scripts/run_offline_evals.py` |
+| Evaluation | `tests/evals/eval_harness.py`, `scripts/run_offline_evals.py`; live: `tests/evals/live_harness.py`, `live_cases.py`, `scripts/live_check.py` |

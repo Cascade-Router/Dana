@@ -222,6 +222,8 @@ scripts/diagnostics/verify_agentic.py
 debug_output/
 
 # Generated runtime reports & logs
+# scripts/live_check.py's JSON reports (reports/live_eval/)
+/reports/
 docs/*_report.txt
 docs/*_status.txt
 

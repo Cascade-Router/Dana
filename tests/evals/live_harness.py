@@ -1,0 +1,713 @@
+"""Live-model evaluation: benchmark cases (``tests/evals/live_cases.py``) run
+through Dana's real ``/ws/chat`` turn loop with a real model, then scored by
+deterministic code.
+
+What is shared with the offline evals (``eval_harness.py``): the mock CAD
+engine wiring (``install_mock_cad``), the scratch-workspace environment
+(``standalone_environment``), the ``Run`` record (tool-schema tokens and FSM
+phase per LLM call, tool events), ``Check`` and the token counting itself
+(``react_dispatch._count_tokens`` over the ``tools=`` payload, the measure
+``_TOOL_TOKEN_BUDGET`` is defined in).
+
+What is scored, after every user turn:
+
+* **budget**: every LLM call's tool-schema payload must be within
+  ``_TOOL_TOKEN_BUDGET`` (2,000 cl100k tokens); any call over it fails the case;
+* **geometry**: the final solids are worked out from the session's
+  ``CadCallLog`` (``final_solids``: an operand a boolean, fillet or face
+  feature consumed is no longer a part), then measured on their meshes:
+  sorted extents, volume range, solid count, through-holes (genus), hole
+  sizes and positions in a cross-section, and point probes (is this point
+  inside material?);
+* **features the mock does not model geometrically** (fillets, chamfers):
+  checked in the final solid's lineage, i.e. the call that applied them
+  must be among the calls the solid was built from;
+* **exports**: STEP and STL written through the engine's own
+  ``export_model``; non-empty, the STL reloads watertight with the same
+  volume, the STEP has one closed B-rep per solid. With FreeCADCmd
+  available, FreeCAD reads the STEP back and must find valid solids of the
+  same volume.
+
+Each case also carries a scripted reference solution; ``run_case`` with a
+``ScriptedModel`` plays it offline, which is how ``test_live_harness.py``
+proves every assertion is satisfiable without a network call.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from eval_harness import Check, Run, Scenario, Step
+
+# --- case schema ----------------------------------------------------------------------
+
+Vec3 = tuple[float, float, float]
+_AXES = {"x": 0, "y": 1, "z": 2}
+
+
+@dataclass(frozen=True)
+class Holes:
+    """Holes seen in a cross-section perpendicular to ``axis`` (``"x"``,
+    ``"y"``, ``"z"`` or ``"thin"``, the smallest extent) at fraction ``at``
+    of the part's extent along it. A hole is a material-free loop enclosed
+    by material. ``diameters`` maps a nominal diameter to how many holes
+    have it (from each loop's area, so a 32-gon reads 0.3 % small);
+    ``span`` is the sorted in-plane extent of the hole centres (a bolt
+    pattern's pitch); ``bolt_circle`` is the diameter every off-centre hole
+    centre lies on, measured from the section's centroid."""
+
+    count: int | None = None
+    diameters: dict[float, int] | None = None
+    span: tuple[float, float] | None = None
+    bolt_circle: float | None = None
+    axis: str = "thin"
+    at: float = 0.5
+    tol: float = 0.3
+
+
+@dataclass(frozen=True)
+class Probe:
+    """A point given as fractions of the part's bounding box plus an offset
+    in mm, which must be inside material (``solid``) or not."""
+
+    name: str
+    at: Vec3
+    offset: Vec3 = (0.0, 0.0, 0.0)
+    solid: bool = True
+
+
+@dataclass(frozen=True)
+class Feature:
+    """A call that must be in the final solid's lineage: ``tool`` with the
+    arguments in ``where``, and ``value_range`` bounding its ``value``
+    argument (a fillet radius, a chamfer size)."""
+
+    name: str
+    tool: str
+    where: dict[str, Any] = field(default_factory=dict)
+    value_range: tuple[float, float] | None = None
+    min_count: int = 1
+
+
+@dataclass(frozen=True)
+class Expect:
+    """What the part must be after a turn. ``extents`` are compared sorted
+    (the model may lay a part out along any axis); ``volume`` is a range in
+    mm³."""
+
+    extents: Vec3
+    volume: tuple[float, float]
+    extents_tol: float = 0.3
+    solids: int = 1
+    through_holes: int | None = None
+    holes: tuple[Holes, ...] = ()
+    probes: tuple[Probe, ...] = ()
+    features: tuple[Feature, ...] = ()
+
+
+@dataclass(frozen=True)
+class LiveTurn:
+    prompt: str
+    expect: Expect
+    # The reference solution for this turn: the calls a correct model makes
+    # (turn 1 gets load_capability + create_plan(reference_tasks) first) and
+    # its final reply.
+    reference: list[Step] = field(default_factory=list)
+    reference_reply: str = "Done."
+
+
+@dataclass(frozen=True)
+class LiveCase:
+    id: str
+    tier: int
+    title: str
+    turns: tuple[LiveTurn, ...]
+    reference_tasks: list[dict[str, Any]] = field(default_factory=list)
+
+    def reference_scenario(self) -> Scenario:
+        """The reference solution as an offline ``Scenario`` for
+        ``eval_harness.ScriptedModel``."""
+        first, *rest = self.turns
+        return Scenario(
+            key=self.id,
+            title=self.title,
+            prompt=first.prompt,
+            tasks=self.reference_tasks,
+            steps=list(first.reference),
+            reply=first.reference_reply,
+            checks=lambda _run: [],
+            turn2_steps=list(rest[0].reference) if rest else [],
+            turn2_reply=rest[0].reference_reply if rest else "",
+            extra_turns=[(list(t.reference), t.reference_reply) for t in rest[1:]],
+        )
+
+
+def around(nominal: float, below_pct: float, above_pct: float | None = None) -> tuple[float, float]:
+    """``(nominal - below_pct %, nominal + above_pct %)``."""
+    above = below_pct if above_pct is None else above_pct
+    return (nominal * (1 - below_pct / 100), nominal * (1 + above / 100))
+
+
+# --- which solids the session ended with ---------------------------------------------
+
+# Calls that turn their input object(s) into a new one: FreeCAD hides a
+# boolean's operands and a fillet's base; the inputs are no longer parts.
+CONSUMING_ARGS: dict[str, tuple[str, ...]] = {
+    "perform_freecad_boolean": ("base_object", "tool_object", "objects"),
+    "perform_freecad_edge_operation": ("target_object",),
+    "create_freecad_feature_on_face": ("object_name",),
+    "create_freecad_pad": ("sketch_name",),
+    "create_freecad_pocket": ("sketch_name",),
+}
+# PartDesign features: each new one is the Body's tip and replaces the last.
+BODY_TOOLS = frozenset({
+    "create_freecad_pad", "create_freecad_pocket", "create_freecad_polar_pattern",
+    "create_freecad_linear_pattern", "create_freecad_sweep", "create_freecad_loft",
+})
+# Calls whose result names something that is not a solid part.
+NON_SOLID_TOOLS = frozenset({
+    "create_freecad_sketch", "apply_sketch_constraint", "create_freecad_assembly",
+    "add_parts_to_assembly", "position_assembly_part", "export_freecad_model",
+    "export_assembly_to_urdf", "generate_2d_blueprint", "query_topology",
+    "get_freecad_bounding_box", "check_printability", "generate_assembly_bom",
+})
+
+
+def _names_in(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if isinstance(v, str)]
+    return []
+
+
+def final_solids(records: Iterable[Any]) -> dict[str, frozenset[int]]:
+    """``name -> lineage`` for every solid still standing after ``records``
+    (``CadCallRecord``s, in order). The lineage is the set of record
+    indices the solid was built from, so a feature check can ask whether a
+    fillet went into *this* part rather than into a discarded one."""
+    live: dict[str, frozenset[int]] = {}
+    body_tip: str | None = None
+    for index, rec in enumerate(records):
+        result = rec.result if isinstance(rec.result, dict) else {}
+        name = result.get("name")
+        if not rec.ok or not isinstance(name, str) or rec.tool_id in NON_SOLID_TOOLS:
+            continue
+        inputs = [
+            n for key in CONSUMING_ARGS.get(rec.tool_id, ())
+            for n in _names_in((rec.arguments or {}).get(key)) if n in live
+        ]
+        if rec.tool_id in BODY_TOOLS and body_tip in live:
+            inputs.append(body_tip)
+        lineage = {index, *live.get(name, ())}
+        for consumed in inputs:
+            lineage |= live.pop(consumed, frozenset())
+        live[name] = frozenset(lineage)
+        if rec.tool_id in BODY_TOOLS:
+            body_tip = name
+    return live
+
+
+def lineage_records(records: list[Any], solids: dict[str, frozenset[int]]) -> list[Any]:
+    indices = sorted(set().union(*solids.values())) if solids else []
+    return [records[i] for i in indices]
+
+
+# --- measuring meshes -----------------------------------------------------------------
+
+
+def _merged(mesh: Any) -> Any:
+    copy = mesh.copy()
+    copy.merge_vertices()
+    return copy
+
+
+def genus(mesh: Any) -> int:
+    """Through-holes of a closed mesh: χ = V - E + F = 2 - 2g per shell."""
+    merged = _merged(mesh)
+    shells = max(1, len(merged.split(only_watertight=False)))
+    return int(round((2 * shells - merged.euler_number) / 2))
+
+
+def scene_bounds(meshes: list[Any]) -> tuple[list[float], list[float]]:
+    import numpy as np
+
+    lo = np.min([m.bounds[0] for m in meshes], axis=0)
+    hi = np.max([m.bounds[1] for m in meshes], axis=0)
+    return [float(v) for v in lo], [float(v) for v in hi]
+
+
+def _section_loops(meshes: list[Any], axis: int, coord: float) -> list[Any]:
+    """Closed section loops as shapely polygons in the plane's other two
+    (global) axes."""
+    from shapely.geometry import Polygon
+
+    normal = [0.0, 0.0, 0.0]
+    normal[axis] = 1.0
+    origin = [0.0, 0.0, 0.0]
+    origin[axis] = coord
+    keep = [i for i in range(3) if i != axis]
+    loops = []
+    for mesh in meshes:
+        section = mesh.section(plane_origin=origin, plane_normal=normal)
+        if section is None:
+            continue
+        for points in section.discrete:
+            if len(points) >= 4:
+                polygon = Polygon(points[:, keep])
+                if polygon.is_valid and polygon.area > 1e-6:
+                    loops.append(polygon)
+    return loops
+
+
+def section_holes(meshes: list[Any], axis: int, coord: float) -> tuple[list[tuple[float, float, float]], Any]:
+    """``[(cx, cy, diameter)]`` of the holes in the section, and the
+    section's material centroid. A loop nested inside an odd number of
+    others is a hole's boundary. (Loop-in-loop containment, not a point
+    test: a disc's representative point can sit inside its own bore.)"""
+    loops = _section_loops(meshes, axis, coord)
+    holes, outers = [], []
+    for i, loop in enumerate(loops):
+        depth = sum(1 for j, other in enumerate(loops) if j != i and other.area > loop.area and other.contains(loop))
+        if depth % 2:
+            holes.append((loop.centroid.x, loop.centroid.y, 2 * math.sqrt(loop.area / math.pi)))
+        else:
+            outers.append(loop)
+    centre = None
+    if outers:
+        area = sum(o.area for o in outers)
+        centre = (sum(o.centroid.x * o.area for o in outers) / area, sum(o.centroid.y * o.area for o in outers) / area)
+    return holes, centre
+
+
+def point_in_material(meshes: list[Any], point: list[float]) -> bool:
+    """Parity test in the z-section through ``point`` (needs no ray index)."""
+    from shapely.geometry import Point
+
+    loops = _section_loops(meshes, 2, point[2])
+    return sum(1 for loop in loops if loop.contains(Point(point[0], point[1]))) % 2 == 1
+
+
+def _feature_matches(rec: Any, feature: Feature) -> bool:
+    if rec.tool_id != feature.tool or not rec.ok:
+        return False
+    args = rec.arguments or {}
+    if any(str(args.get(k, "")).strip().lower() != str(v).lower() for k, v in feature.where.items()):
+        return False
+    if feature.value_range is not None:
+        try:
+            value = float(args.get("value"))
+        except (TypeError, ValueError):
+            return False
+        return feature.value_range[0] <= value <= feature.value_range[1]
+    return True
+
+
+def geometry_checks(expect: Expect, meshes: list[Any], lineage: list[Any]) -> tuple[list[Check], dict[str, Any]]:
+    """Every assertion in ``expect`` against the final ``meshes``; also
+    returns what was measured, for the report."""
+    checks: list[Check] = []
+    measured: dict[str, Any] = {"solids": len(meshes)}
+    checks.append(Check("solid count", len(meshes) == expect.solids, f"{len(meshes)} (want {expect.solids})"))
+    if not meshes:
+        return checks, measured
+    watertight = all(bool(m.is_watertight) and bool(m.is_volume) for m in meshes)
+    checks.append(Check("closed, valid solid(s)", watertight))
+    lo, hi = scene_bounds(meshes)
+    extents = sorted(h - l for l, h in zip(lo, hi))
+    volume = sum(abs(float(m.volume)) for m in meshes)
+    measured.update(extents=[round(e, 3) for e in extents], volume=round(volume, 2))
+    want = sorted(expect.extents)
+    checks.append(Check(
+        "extents (sorted)",
+        all(abs(a - b) <= expect.extents_tol for a, b in zip(extents, want)),
+        f"{[round(e, 2) for e in extents]} vs {want} ±{expect.extents_tol}",
+    ))
+    v_lo, v_hi = expect.volume
+    checks.append(Check("volume in range", v_lo <= volume <= v_hi, f"{volume:.1f} in [{v_lo:.1f}, {v_hi:.1f}]"))
+    if expect.through_holes is not None:
+        holes = sum(genus(m) for m in meshes)
+        measured["through_holes"] = holes
+        checks.append(Check("through-holes (genus)", holes == expect.through_holes, f"{holes} (want {expect.through_holes})"))
+    for spec in expect.holes:
+        checks.extend(_hole_checks(spec, meshes, lo, hi, extents, measured))
+    for probe in expect.probes:
+        point = [l + f * (h - l) + d for l, h, f, d in zip(lo, hi, probe.at, probe.offset)]
+        inside = point_in_material(meshes, point)
+        checks.append(Check(
+            f"probe: {probe.name}", inside == probe.solid,
+            f"{'material' if inside else 'empty'} at {[round(p, 2) for p in point]}",
+        ))
+    for feature in expect.features:
+        found = sum(1 for rec in lineage if _feature_matches(rec, feature))
+        checks.append(Check(f"feature: {feature.name}", found >= feature.min_count, f"{found} in the part's lineage"))
+    return checks, measured
+
+
+def _hole_checks(spec: Holes, meshes: list[Any], lo: list[float], hi: list[float], extents: list[float],
+                 measured: dict[str, Any]) -> list[Check]:
+    sizes = [h - l for l, h in zip(lo, hi)]
+    axis = sizes.index(min(sizes)) if spec.axis == "thin" else _AXES[spec.axis]
+    coord = lo[axis] + spec.at * sizes[axis]
+    holes, centre = section_holes(meshes, axis, coord)
+    label = f"holes @ {'xyz'[axis]}={coord:.2f}"
+    measured.setdefault("sections", []).append(
+        {"axis": "xyz"[axis], "at": round(coord, 3), "holes": [[round(v, 3) for v in h] for h in holes]}
+    )
+    checks = []
+    if spec.count is not None:
+        checks.append(Check(f"{label}: count", len(holes) == spec.count, f"{len(holes)} (want {spec.count})"))
+    if spec.diameters is not None:
+        remaining = [h[2] for h in holes]
+        ok = len(remaining) == sum(spec.diameters.values())
+        for nominal, count in spec.diameters.items():
+            matched = [d for d in remaining if abs(d - nominal) <= spec.tol]
+            ok = ok and len(matched) == count
+            for d in matched[:count]:
+                remaining.remove(d)
+        checks.append(Check(
+            f"{label}: diameters", ok,
+            f"{sorted(round(h[2], 2) for h in holes)} vs {spec.diameters}",
+        ))
+    if spec.span is not None:
+        if holes:
+            span = sorted([max(h[0] for h in holes) - min(h[0] for h in holes),
+                           max(h[1] for h in holes) - min(h[1] for h in holes)])
+        else:
+            span = [float("nan"), float("nan")]
+        want = sorted(spec.span)
+        checks.append(Check(
+            f"{label}: centre span", all(abs(a - b) <= spec.tol for a, b in zip(span, want)),
+            f"{[round(s, 2) for s in span]} vs {want}",
+        ))
+    if spec.bolt_circle is not None:
+        radii = [math.dist((h[0], h[1]), centre) for h in holes] if centre else []
+        ring = [r for r in radii if r > 1.0]
+        ok = bool(ring) and all(abs(2 * r - spec.bolt_circle) <= spec.tol for r in ring)
+        checks.append(Check(f"{label}: bolt circle", ok, f"{sorted(round(2 * r, 2) for r in ring)} vs {spec.bolt_circle}"))
+    return checks
+
+
+# --- exports --------------------------------------------------------------------------
+
+
+_READBACK = """
+import json, Part
+shape = Part.Shape()
+shape.read({path!r})
+box = shape.BoundBox
+print("LIVECHECK " + json.dumps({{"valid": shape.isValid(), "solids": len(shape.Solids), "volume": shape.Volume,
+                                  "extents": sorted([box.XLength, box.YLength, box.ZLength])}}))
+"""
+
+
+def freecad_readback(step_path: Path, freecadcmd: str, timeout_s: float = 180.0) -> dict[str, Any]:
+    """FreeCAD reads the STEP file back: is it a valid solid, of what volume?"""
+    with tempfile.TemporaryDirectory(prefix="dana-livecheck-") as tmp:
+        script = Path(tmp) / "readback.py"
+        script.write_text(_READBACK.format(path=str(step_path)), encoding="utf-8")
+        try:
+            proc = subprocess.run([freecadcmd, str(script)], capture_output=True, text=True, timeout=timeout_s)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("LIVECHECK "):
+            return json.loads(line[len("LIVECHECK "):])
+    return {"error": f"no result (exit {proc.returncode}): {(proc.stderr or proc.stdout or '')[-300:]}"}
+
+
+def export_checks(engine: Any, paths: list[str], basename: str, volume: float, solids: int,
+                  freecadcmd: str | None) -> tuple[list[Check], dict[str, Any]]:
+    """STEP + STL through the engine's own ``export_model``."""
+    import trimesh
+
+    checks: list[Check] = []
+    info: dict[str, Any] = {}
+    step = engine.export_model(paths, "step", f"{basename}_step")
+    stl = engine.export_model(paths, "stl", f"{basename}_stl")
+    step_path = Path(step["path"]) if step.get("ok") else None
+    stl_path = Path(stl["path"]) if stl.get("ok") else None
+    info["step_bytes"] = step_path.stat().st_size if step_path and step_path.is_file() else 0
+    info["stl_bytes"] = stl_path.stat().st_size if stl_path and stl_path.is_file() else 0
+    checks.append(Check("STEP export non-empty", info["step_bytes"] > 0, str(step.get("error") or info["step_bytes"])))
+    checks.append(Check("STL export non-empty", info["stl_bytes"] > 0, str(stl.get("error") or info["stl_bytes"])))
+    if info["stl_bytes"]:
+        mesh = trimesh.load(stl_path, force="mesh")
+        # Several touching bodies share vertices once merged into one STL, so
+        # only a single solid can be expected to reload watertight (a second
+        # solid already fails "solid count").
+        ok = (solids > 1 or bool(mesh.is_watertight)) and math.isclose(abs(float(mesh.volume)), volume, rel_tol=1e-3)
+        checks.append(Check("STL reloads watertight, same volume", ok, f"{abs(float(mesh.volume)):.1f} vs {volume:.1f}"))
+    if info["step_bytes"]:
+        text = step_path.read_text(encoding="ascii", errors="replace")
+        closed = text.count("FACETED_BREP(") + text.count("MANIFOLD_SOLID_BREP(")
+        ok = text.startswith("ISO-10303-21;") and closed == solids and "OPEN_SHELL" not in text
+        checks.append(Check("STEP has one closed B-rep per solid", ok, f"{closed} closed solid(s)"))
+        if freecadcmd:
+            back = freecad_readback(step_path, freecadcmd)
+            info["freecad_readback"] = back
+            ok = (not back.get("error") and back.get("valid") is True and back.get("solids") == solids
+                  and math.isclose(float(back.get("volume") or 0), volume, rel_tol=2e-3))
+            checks.append(Check("FreeCAD reads the STEP back as valid solid(s)", ok,
+                                str(back.get("error") or {k: back.get(k) for k in ("valid", "solids", "volume")})))
+    return checks, info
+
+
+# --- recording a real model -----------------------------------------------------------
+
+_SECRETISH = re.compile(r"(sk-[A-Za-z0-9_\-]{8,}|Bearer\s+\S+|key=[^&\s]+)")
+
+
+def redact(text: str) -> str:
+    """Error text goes into the report: drop anything shaped like a key."""
+    return _SECRETISH.sub("[redacted]", text)
+
+
+class RecordingModel:
+    """Wraps a real ``ModelProvider``: every ``complete_with_tool_calls`` is
+    measured the way the offline evals measure the scripted one (tool-schema
+    tokens, FSM phase) plus what the provider reports (provider, model,
+    usage, cost, latency, the tool calls it chose)."""
+
+    def __init__(self, inner: Any, run: Run) -> None:
+        self._inner = inner
+        self._run = run
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def complete_with_tool_calls(self, messages: Any, *, tools: Any, provider: Any = None, **kwargs: Any) -> dict:
+        from dana.core import react_dispatch as rd
+
+        run = self._run
+        tokens = rd._count_tokens(json.dumps(tools or []))
+        sid = run.session_id
+        phase = rd._get_fsm_state(sid) if rd._get_has_plan(sid) else "planning"
+        run.llm_calls += 1
+        run.tool_tokens.append(tokens)
+        run.tool_phases.append(phase)
+        call: dict[str, Any] = {
+            "user_turn": run.extra.get("user_turn", 1),
+            "phase": phase,
+            "tool_schema_tokens": tokens,
+            "tools_offered": len(tools or []),
+            "requested_provider": provider,
+        }
+        run.extra.setdefault("calls", []).append(call)
+        started = time.perf_counter()
+        try:
+            result = self._inner.complete_with_tool_calls(messages, tools=tools, provider=provider, **kwargs)
+        except Exception as exc:
+            call.update(latency_s=round(time.perf_counter() - started, 2), error=redact(f"{type(exc).__name__}: {exc}")[:400])
+            raise
+        usage = result.get("usage") or {}
+        call.update(
+            latency_s=round(time.perf_counter() - started, 2),
+            provider=result.get("provider"),
+            model=result.get("model"),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            cost_usd=result.get("cost_usd"),
+            finish_reason=result.get("finish_reason"),
+            tool_calls=[getattr(tc, "tool_id", "?") for tc in result.get("tool_calls") or []],
+            tool_args=[_args_text(getattr(tc, "arguments", None)) for tc in result.get("tool_calls") or []],
+        )
+        return result
+
+
+def _args_text(arguments: Any, limit: int = 300) -> str:
+    """A call's arguments for the report, cut to ``limit`` characters."""
+    text = json.dumps(arguments, default=str, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+# --- driving a case -------------------------------------------------------------------
+
+
+@dataclass
+class TurnResult:
+    index: int
+    prompt: str
+    reply: str = ""
+    checks: list[Check] = field(default_factory=list)
+    measured: dict[str, Any] = field(default_factory=dict)
+    exports: dict[str, Any] = field(default_factory=dict)
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_events: list[dict[str, Any]] = field(default_factory=list)
+    approvals_denied: list[str] = field(default_factory=list)
+    timed_out: bool = False
+    duration_s: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return not self.timed_out and bool(self.checks) and all(c.passed for c in self.checks)
+
+
+@dataclass
+class CaseResult:
+    case: LiveCase
+    turns: list[TurnResult] = field(default_factory=list)
+    error: str | None = None
+    duration_s: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return self.error is None and len(self.turns) == len(self.case.turns) and all(t.passed for t in self.turns)
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        return [c for t in self.turns for c in t.calls]
+
+    def failure_modes(self) -> list[str]:
+        """A coarse taxonomy for the report, first failure first."""
+        modes: list[str] = []
+        if self.error:
+            modes.append("harness error")
+        for turn in self.turns:
+            failed = [c.name for c in turn.checks if not c.passed]
+            if turn.timed_out:
+                modes.append(f"turn {turn.index}: timed out")
+            modes.extend(f"turn {turn.index}: approval denied ({tool})" for tool in turn.approvals_denied)
+            if any(c.get("error") for c in turn.calls):
+                modes.append(f"turn {turn.index}: provider error")
+            for name in failed:
+                modes.append(f"turn {turn.index}: {name}")
+        return modes
+
+
+def _session(session_id: str) -> dict[str, Any] | None:
+    import dana.api.server as server
+
+    return next((s for s in list(server._active_sessions.values()) if s.get("session_id") == session_id), None)
+
+
+def _receive_turn(ws: Any, run: Run, timeout_s: float, denied: list[str]) -> tuple[str, bool]:
+    """Reads events until the turn's ``assistant_message``. Past
+    ``timeout_s`` a watchdog sends ``abort_turn`` (the Stop button), which
+    ends the turn with a reply of its own.
+
+    Geometry tools run without asking (auto-approve), but a few tools ask
+    every time (``ALWAYS_PROMPT_TOOL_IDS``: model-written FreeCAD scripts,
+    printer jobs). Nobody is there to answer in a benchmark, so each such
+    request is denied, the model is told, and ``denied`` records it; an
+    unattended run never executes model-written code on the host."""
+    timed_out = threading.Event()
+
+    def abort() -> None:
+        timed_out.set()
+        ws.send_json({"type": "abort_turn"})
+
+    watchdog = threading.Timer(timeout_s, abort)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        while True:
+            event = ws.receive_json()
+            if event.get("type") == "tool_dispatch_end":
+                run.tool_events.append(event)
+            if event.get("type") == "hitl_approval_required":
+                payload = event.get("payload") or {}
+                denied.append(str(payload.get("action_name")))
+                ws.send_json({"type": "hitl_response",
+                              "payload": {"request_id": payload.get("request_id"), "approved": False}})
+            if event.get("type") == "assistant_message":
+                return str(event.get("content") or ""), timed_out.is_set()
+    finally:
+        watchdog.cancel()
+
+
+def _measure_turn(case: LiveCase, turn: LiveTurn, index: int, run: Run, freecadcmd: str | None,
+                  result: TurnResult) -> None:
+    import trimesh
+
+    from dana.platform import mock
+    from dana.platform.mock import MockFreeCADEngine
+    from dana.session_context import get_session_id, set_session_id
+
+    session = _session(run.session_id)
+    records = list(session["call_log"].records) if session else []
+    solids = final_solids(records)
+    registry = mock._MOCK_OBJECT_REGISTRY.get(run.session_id, {})
+    names = [n for n in solids if n in registry and Path(registry[n]).is_file()]
+    meshes = [trimesh.load(registry[n], force="mesh") for n in names]
+    checks, measured = geometry_checks(turn.expect, meshes, lineage_records(records, {n: solids[n] for n in names}))
+    measured["final_solids"] = names
+    measured["call_log_records"] = len(records)
+    result.checks.extend(checks)
+    result.measured = measured
+    if meshes:
+        previous = get_session_id()
+        set_session_id(run.session_id)  # exports land in this session's scratch folder
+        try:
+            more, info = export_checks(MockFreeCADEngine(), [registry[n] for n in names], f"{case.id}_t{index}",
+                                       measured["volume"], len(meshes), freecadcmd)
+        finally:
+            set_session_id(previous)
+        result.checks.extend(more)
+        result.exports = info
+
+
+def run_case(case: LiveCase, run_ref: list[Run], model_factory: Callable[[Run], Any] | None = None, *,
+             turn_timeout_s: float = 600.0, freecadcmd: str | None = None) -> CaseResult:
+    """One case on a fresh ``/ws/chat`` session: each turn's prompt, its
+    reply, then every check on what the session holds at that point.
+    ``model_factory`` makes ``run.model`` (the scripted reference model);
+    a live run leaves it ``None`` and wraps the real provider instead."""
+    from fastapi.testclient import TestClient
+
+    import dana.api.server as server
+    from dana.core import react_dispatch as rd
+
+    run = Run(case.reference_scenario())
+    run.model = model_factory(run) if model_factory else None
+    run_ref[:] = [run]
+    outcome = CaseResult(case)
+    started = time.perf_counter()
+    try:
+        # Not a context manager: that would run the server's lifespan
+        # (voice, Whisper, printer watchdog), none of which a turn needs.
+        client = TestClient(server.app)
+        with client.websocket_connect("/ws/chat") as ws:
+            while True:
+                event = ws.receive_json()
+                if event.get("type") == "ready":
+                    run.session_id = event["session_id"]
+                    break
+            ws.send_json({"type": "update_context", "active_plugins": ["freecad"]})
+            for index, turn in enumerate(case.turns, start=1):
+                run.extra["user_turn"] = index
+                result = TurnResult(index, turn.prompt)
+                calls_before = len(run.extra.get("calls", []))
+                tokens_before = len(run.tool_tokens)
+                events_before = len(run.tool_events)
+                turn_started = time.perf_counter()
+                ws.send_json({"text": turn.prompt})
+                result.reply, result.timed_out = _receive_turn(ws, run, turn_timeout_s, result.approvals_denied)
+                result.duration_s = time.perf_counter() - turn_started
+                result.calls = run.extra.get("calls", [])[calls_before:]
+                result.tool_events = [
+                    {"tool_id": e.get("tool_id"), "status": e.get("status")} for e in run.tool_events[events_before:]
+                ]
+                tokens = run.tool_tokens[tokens_before:]
+                over = [t for t in tokens if t > rd._TOOL_TOKEN_BUDGET]
+                result.checks.append(Check(
+                    f"every call within the {rd._TOOL_TOKEN_BUDGET:,}-token tool budget", not over,
+                    f"{len(over)}/{len(tokens)} over, max {max(tokens, default=0)}",
+                ))
+                result.checks.append(Check("model made at least one call", bool(tokens), f"{len(tokens)} calls"))
+                _measure_turn(case, turn, index, run, freecadcmd, result)
+                outcome.turns.append(result)
+    except Exception as exc:  # noqa: BLE001 — a crashed case is reported, not fatal to the suite
+        outcome.error = redact(f"{type(exc).__name__}: {exc}")[:400]
+    outcome.duration_s = time.perf_counter() - started
+    return outcome

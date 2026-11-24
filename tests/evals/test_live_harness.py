@@ -1,0 +1,385 @@
+"""scripts/live_check.py and its harness, with no network: the CLI, case
+selection, provider pinning, scoring and reporting on synthetic data, and
+every benchmark case's reference solution played offline through the real
+/ws/chat loop (scripted model, mock engine), which must pass every check;
+so no case asks for something Dana cannot build or the checks cannot see.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("trimesh")
+pytest.importorskip("manifold3d")
+pytest.importorskip("shapely")
+
+import trimesh  # noqa: E402
+
+import live_check  # noqa: E402 — scripts/ is on pytest's pythonpath
+from eval_harness import Check, Run, ScriptedModel, install  # noqa: E402
+from live_cases import CASES  # noqa: E402
+from live_harness import (  # noqa: E402
+    CaseResult,
+    Expect,
+    Feature,
+    Holes,
+    Probe,
+    RecordingModel,
+    TurnResult,
+    around,
+    final_solids,
+    geometry_checks,
+    genus,
+    redact,
+    run_case,
+)
+
+# --- the suite itself -----------------------------------------------------------------------
+
+
+def test_suite_shape() -> None:
+    assert 12 <= len(CASES) <= 15
+    assert len({c.id for c in CASES}) == len(CASES)
+    for tier in (1, 2, 3):
+        assert 4 <= sum(c.tier == tier for c in CASES) <= 5, tier
+    for case in CASES:
+        assert (2 <= len(case.turns) <= 3) if case.tier == 3 else len(case.turns) == 1, case.id
+        for turn in case.turns:
+            lo, hi = turn.expect.volume
+            assert 0 < lo < hi, case.id
+            assert len(turn.expect.extents) == 3 and turn.reference, case.id
+
+
+@pytest.fixture
+def run_ref(monkeypatch: pytest.MonkeyPatch) -> list[Run]:
+    import dana.core.react_dispatch as rd
+
+    ref: list[Run] = []
+    install(monkeypatch.setattr, monkeypatch.setenv, ref)
+    if rd._token_encoder is rd._TOKEN_ENCODER_UNAVAILABLE:
+        pytest.skip("tiktoken's cl100k encoding is unavailable; the budget is in cl100k tokens")
+    return ref
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
+def test_reference_solution_passes(case: Any, run_ref: list[Run]) -> None:
+    result = run_case(case, run_ref, ScriptedModel)
+    report = "\n".join(
+        f"turn {t.index} {'ok ' if c.passed else 'BAD'} {c.name}: {c.detail}" for t in result.turns for c in t.checks
+    )
+    assert result.error is None, result.error
+    assert run_ref[0].blocked == [], run_ref[0].blocked
+    assert result.passed, f"{case.title}\n{report}"
+    assert all(any(c.name.startswith("STEP export") and c.passed for c in t.checks) for t in result.turns)
+
+
+# --- geometry checks: they must also fail what is wrong -----------------------------------
+
+
+def _box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Any:
+    size = [h - low for low, h in zip(lo, hi)]
+    mesh = trimesh.creation.box(extents=size)
+    mesh.apply_translation([low + s / 2 for low, s in zip(lo, size)])
+    return mesh
+
+
+def _open_box(wall_lo: float, wall_hi: float, floor: float) -> Any:
+    """60 x 40 x 25 with x-walls ``wall_lo`` (at x=0) and ``wall_hi`` (at x=60)."""
+    cavity = _box((wall_lo, 3.5, floor), (60 - wall_hi, 36.5, 26))
+    return _box((0, 0, 0), (60, 40, 25)).difference(cavity)
+
+
+def test_wall_probes_catch_a_one_sided_thickening() -> None:
+    from live_cases import T3_WALL_THICKNESS
+
+    expect = T3_WALL_THICKNESS.turns[1].expect
+    good, _ = geometry_checks(expect, [_open_box(3.5, 3.5, 3.5)], [])
+    # What a corner-anchored cavity edit gives: the walls move to one side.
+    lopsided, _ = geometry_checks(expect, [_open_box(2.0, 5.0, 3.5)], [])
+    assert all(c.passed for c in good), [c for c in good if not c.passed]
+    failed = {c.name for c in lopsided if not c.passed}
+    assert "probe: -x wall" in failed and "probe: inside the +x wall" in failed
+    # The volume is the same, so only the probes can tell.
+    assert next(c for c in lopsided if c.name == "volume in range").passed
+
+
+def _plate_with_holes(thickness: float, depth: float, centres: list[tuple[float, float]], d: float) -> Any:
+    plate = _box((0, 0, 0), (120, 50, thickness))
+    for x, y in centres:
+        hole = trimesh.creation.cylinder(radius=d / 2, height=depth, sections=64)
+        hole.apply_translation([x, y, thickness - depth / 2 + 0.01])
+        plate = plate.difference(hole)
+    return plate
+
+
+def test_holes_genus_and_span() -> None:
+    expect = Expect(extents=(120, 50, 8), volume=around(48000 - 2 * math.pi * 16 * 8, 1.0), through_holes=2,
+                    holes=(Holes(count=2, diameters={8.0: 2}, span=(90, 0)),))
+    through = _plate_with_holes(8, 9, [(15, 25), (105, 25)], 8)
+    checks, measured = geometry_checks(expect, [through], [])
+    assert all(c.passed for c in checks), [c for c in checks if not c.passed]
+    assert measured["through_holes"] == 2
+    # Holes 80 mm apart: the span check fails, nothing else.
+    narrow, _ = geometry_checks(expect, [_plate_with_holes(8, 9, [(20, 25), (100, 25)], 8)], [])
+    assert {c.name for c in narrow if not c.passed} == {"holes @ z=4.00: centre span"}
+    # A plate thickened without lengthening its holes: blind, not through.
+    blind = _plate_with_holes(10, 8, [(15, 25), (105, 25)], 8)
+    assert genus(blind) == 0 and genus(through) == 2
+
+
+def test_bolt_circle_and_diameters() -> None:
+    disc = trimesh.creation.cylinder(radius=40, height=10, sections=128)
+    for x, y, r in [(0, 0, 15), *((30 * math.cos(a), 30 * math.sin(a), 4) for a in (0, math.pi / 2, math.pi, 1.5 * math.pi))]:
+        cut = trimesh.creation.cylinder(radius=r, height=12, sections=64)
+        cut.apply_translation([x, y, 0])
+        disc = disc.difference(cut)
+    ok, _ = geometry_checks(Expect((80, 80, 10), (1, 1e9), holes=(Holes(diameters={30.0: 1, 8.0: 4}, bolt_circle=60),)),
+                            [disc], [])
+    assert all(c.passed for c in ok), [c for c in ok if not c.passed]
+    wrong, _ = geometry_checks(Expect((80, 80, 10), (1, 1e9), holes=(Holes(diameters={30.0: 1, 8.0: 6}, bolt_circle=50),)),
+                               [disc], [])
+    assert {c.name for c in wrong if not c.passed} == {"holes @ z=0.00: diameters", "holes @ z=0.00: bolt circle"}
+
+
+def test_solid_count_and_empty_session() -> None:
+    expect = Expect((10, 10, 10), (900, 1100))
+    two, _ = geometry_checks(expect, [_box((0, 0, 0), (10, 10, 10)), _box((20, 0, 0), (30, 10, 10))], [])
+    assert not next(c for c in two if c.name == "solid count").passed
+    none, measured = geometry_checks(expect, [], [])
+    assert [c.name for c in none] == ["solid count"] and not none[0].passed and measured == {"solids": 0}
+
+
+def _rec(tool_id: str, ok: bool = True, **result: Any) -> Any:
+    return SimpleNamespace(tool_id=tool_id, ok=ok, arguments=result.pop("args", {}), result=result)
+
+
+def test_final_solids_follow_consumption_and_lineage() -> None:
+    records = [
+        _rec("load_capability"),
+        _rec("create_freecad_box", name="Plate"),
+        _rec("create_freecad_cylinder", name="Bore"),
+        _rec("perform_freecad_boolean", name="Bored", args={"base_object": "Plate", "tool_object": "Bore"}),
+        _rec("create_freecad_box", name="Spare"),
+        _rec("perform_freecad_edge_operation", name="Fillet", args={"target_object": "Bored", "operation": "fillet",
+                                                                     "value": 2}),
+        _rec("perform_freecad_edge_operation", ok=False, args={"target_object": "Fillet"}),
+        _rec("query_topology", name="Fillet"),
+        _rec("create_freecad_sketch", name="Profile"),
+    ]
+    solids = final_solids(records)
+    assert set(solids) == {"Fillet", "Spare"}
+    assert solids["Fillet"] == frozenset({1, 2, 3, 5}) and solids["Spare"] == frozenset({4})
+    fillet = Feature("2 mm fillet", "perform_freecad_edge_operation", {"operation": "fillet"}, value_range=(1.9, 2.1))
+    lineage = [records[i] for i in sorted(solids["Fillet"])]
+    checks, _ = geometry_checks(Expect((10, 10, 10), (1, 1e9), solids=1, features=(fillet,)),
+                                [_box((0, 0, 0), (10, 10, 10))], lineage)
+    assert next(c for c in checks if c.name == "feature: 2 mm fillet").passed
+    checks, _ = geometry_checks(Expect((10, 10, 10), (1, 1e9), features=(fillet,)),
+                                [_box((0, 0, 0), (10, 10, 10))], [records[4]])
+    assert not next(c for c in checks if c.name == "feature: 2 mm fillet").passed
+
+
+def test_partdesign_tip_replaces_the_previous_feature() -> None:
+    records = [
+        _rec("create_freecad_sketch", name="S1"),
+        _rec("create_freecad_pad", name="Pad", args={"sketch_name": "S1"}),
+        _rec("create_freecad_sketch", name="S2"),
+        _rec("create_freecad_pocket", name="Pocket", args={"sketch_name": "S2"}),
+    ]
+    assert set(final_solids(records)) == {"Pocket"}
+
+
+def test_probe_offsets_are_from_the_bounding_box() -> None:
+    box = _box((10, 0, 0), (20, 10, 10))
+    checks, _ = geometry_checks(Expect((10, 10, 10), (999, 1001), probes=(
+        Probe("inside", (0, 0, 0), (1, 1, 1)), Probe("outside", (1, 1, 1), (1, -5, -5), solid=False))), [box], [])
+    assert all(c.passed for c in checks), [c for c in checks if not c.passed]
+
+
+# --- the recording model --------------------------------------------------------------------
+
+
+class _Inner:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.last_provider = "cloud:openrouter"
+
+    def complete_with_tool_calls(self, messages: Any, *, tools: Any, provider: Any = None, **_k: Any) -> dict:
+        if self.fail:
+            raise RuntimeError("402 from https://x?key=abc123 with Bearer sk-or-v1-0123456789abcdef")
+        return {"content": "", "tool_calls": [SimpleNamespace(tool_id="create_freecad_box")], "provider": "cloud:openrouter",
+                "model": "m:free", "usage": {"prompt_tokens": 900, "completion_tokens": 40}, "cost_usd": 0.0}
+
+
+def test_recording_model_measures_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    import dana.core.react_dispatch as rd
+
+    monkeypatch.setattr(rd, "_get_has_plan", lambda _sid=None: False)
+    run = Run(CASES[0].reference_scenario())
+    tools = [{"type": "function", "function": {"name": "create_freecad_box", "description": "x" * 50}}]
+    model = RecordingModel(_Inner(), run)
+    model.complete_with_tool_calls([{"role": "user", "content": "hi"}], tools=tools)
+    call = run.extra["calls"][0]
+    assert call["tool_schema_tokens"] == run.tool_tokens[0] > 0 and call["phase"] == "planning"
+    assert call["prompt_tokens"] == 900 and call["tool_calls"] == ["create_freecad_box"] and call["cost_usd"] == 0.0
+    assert model.last_provider == "cloud:openrouter"  # everything else is the real provider's
+    failing = RecordingModel(_Inner(fail=True), run)
+    with pytest.raises(RuntimeError):
+        failing.complete_with_tool_calls([], tools=tools)
+    error = run.extra["calls"][1]["error"]
+    assert "sk-or" not in error and "abc123" not in error and "[redacted]" in error
+
+
+def test_redact() -> None:
+    assert redact("Authorization: Bearer abc.def") == "Authorization: [redacted]"
+
+
+class _FakeSocket:
+    def __init__(self, events: list[dict[str, Any]]) -> None:
+        self.events = list(events)
+        self.sent: list[dict[str, Any]] = []
+
+    def receive_json(self) -> dict[str, Any]:
+        return self.events.pop(0)
+
+    def send_json(self, data: dict[str, Any]) -> None:
+        self.sent.append(data)
+
+
+def test_an_approval_prompt_is_denied_and_recorded() -> None:
+    from live_harness import _receive_turn
+
+    ws = _FakeSocket([
+        {"type": "hitl_approval_required", "payload": {"request_id": "r1", "action_name": "execute_freecad_script"}},
+        {"type": "tool_dispatch_end", "tool_id": "create_freecad_box", "status": "success"},
+        {"type": "assistant_message", "content": "Built without the script."},
+    ])
+    run = Run(CASES[0].reference_scenario())
+    denied: list[str] = []
+    reply, timed_out = _receive_turn(ws, run, 30.0, denied)
+    assert (reply, timed_out, denied) == ("Built without the script.", False, ["execute_freecad_script"])
+    assert ws.sent == [{"type": "hitl_response", "payload": {"request_id": "r1", "approved": False}}]
+    assert [e["tool_id"] for e in run.tool_events] == ["create_freecad_box"]
+
+
+def test_long_tool_arguments_are_cut() -> None:
+    from live_harness import _args_text
+
+    assert _args_text({"a": 1}) == '{"a": 1}'
+    assert len(_args_text({"code": "x" * 1000})) == 301
+
+
+# --- the CLI --------------------------------------------------------------------------------
+
+
+def test_parse_args_requires_a_selection() -> None:
+    with pytest.raises(SystemExit):
+        live_check.parse_args([])
+    with pytest.raises(SystemExit):
+        live_check.parse_args(["--tier", "4"])
+    with pytest.raises(SystemExit):
+        live_check.parse_args(["--all", "--provider", "local"])  # local needs --model
+    args = live_check.parse_args(["--tier", "1", "--case", "t3_face_cutout", "--repeat", "2"])
+    assert args.tier == [1] and args.case == ["t3_face_cutout"] and args.repeat == 2
+    assert args.provider == "openrouter" and args.freecad_readback == "auto"
+
+
+def test_select_cases() -> None:
+    picked = live_check.select_cases(CASES, ids=["t3_face_cutout"], tiers=[1], everything=False)
+    assert [c.id for c in picked] == [*(c.id for c in CASES if c.tier == 1), "t3_face_cutout"]
+    assert live_check.select_cases(CASES, ids=[], tiers=[], everything=True) == CASES
+    with pytest.raises(live_check.ConfigError, match="nope"):
+        live_check.select_cases(CASES, ids=["nope"], tiers=[], everything=False)
+
+
+_ROUTING = {"fleet": [
+    {"provider": "deepseek", "model": "deepseek-chat", "cost_per_1m_prompt": 0.28, "cost_per_1m_completion": 0.42},
+    {"provider": "openrouter", "model": "vendor/free-one:free", "cost_per_1m_prompt": 0.0, "cost_per_1m_completion": 0.0},
+]}
+
+
+def _ns(**kw: Any) -> argparse.Namespace:
+    base = {"provider": "openrouter", "model": None, "allow_paid": False, "base_url": live_check.DEFAULT_LOCAL_URL,
+            "num_ctx": 8192}
+    return argparse.Namespace(**{**base, **kw})
+
+
+def test_provider_settings_default_to_the_free_fleet_model() -> None:
+    settings = live_check.provider_settings(_ns(), _ROUTING)
+    assert settings["model"] == "vendor/free-one:free" and settings["key_env"] == "OPENROUTER_API_KEY"
+    assert settings["env"]["DANA_FREE_ONLY"] == "true" and settings["env"]["DANA_OLLAMA_FALLBACK"] == "0"
+    fleet = settings["routing"]["fleet"]
+    assert [e["provider"] for e in fleet] == ["openrouter"] and "terminal_fallback" not in settings["routing"]["defaults"]
+
+
+def test_provider_settings_refuse_a_paid_model_unless_allowed() -> None:
+    with pytest.raises(live_check.ConfigError, match="allow-paid"):
+        live_check.provider_settings(_ns(model="vendor/paid"), _ROUTING)
+    assert live_check.provider_settings(_ns(model="vendor/paid", allow_paid=True), _ROUTING)["env"]["DANA_FREE_ONLY"] == "false"
+    with pytest.raises(live_check.ConfigError):
+        live_check.provider_settings(_ns(), {"fleet": []})
+
+
+def test_provider_settings_local_keeps_every_turn_local() -> None:
+    settings = live_check.provider_settings(
+        _ns(provider="local", model="qwen2.5-coder:14b", base_url="http://gpu:8080/", num_ctx=8192), _ROUTING)
+    assert settings["routing"]["defaults"]["allow_cloud"] is False
+    assert settings["routing"]["fleet"][0] == {**settings["routing"]["fleet"][0], "provider": "ollama",
+                                              "model": "qwen2.5-coder:14b", "context_window": 8192}
+    assert settings["env"]["OLLAMA_URL"] == "http://gpu:8080" and settings["key_env"] is None
+
+
+def _fake_result(passed: bool, tokens: list[int]) -> CaseResult:
+    turn = TurnResult(1, "make a plate", reply="done")
+    turn.calls = [{"tool_schema_tokens": t, "prompt_tokens": 100, "completion_tokens": 10, "cost_usd": 0.0} for t in tokens]
+    turn.checks = [Check("volume in range", passed, "x"), Check("holes @ z=2.50: count", passed, "y")]
+    return CaseResult(CASES[0], turns=[turn], duration_s=3.0)
+
+
+def test_report_flags_calls_over_budget_and_counts_failure_modes() -> None:
+    records = [live_check.case_record(_fake_result(True, [1500, 1999]), 1, 2000),
+               live_check.case_record(_fake_result(False, [1500, 2001]), 2, 2000)]
+    report = live_check.build_report(records, {"provider": "openrouter", "model": "m:free"}, 2000)
+    assert records[1]["calls_over_budget"] == 1 and records[0]["calls_over_budget"] == 0
+    assert report["summary"]["passed"] == 1 and report["summary"]["by_tier"] == {"1": {"passed": 1, "total": 2}}
+    assert report["summary"]["cost_usd"] == 0.0 and report["summary"]["max_tool_schema_tokens"] == 2001
+    assert report["failure_modes"] == {"volume in range": 1, "holes: count": 1}
+    table = live_check.render_table(report)
+    assert "| t1_mounting_plate | 1 | 2 | FAIL |" in table and "[1500, 2001]" in table
+    assert "1 over the 2,000-token budget" in table
+
+
+def test_unknown_cost_stays_unknown_unless_the_price_is_known() -> None:
+    result = _fake_result(True, [100])
+    result.turns[0].calls[0]["cost_usd"] = None
+    live_check.price_calls(result.calls, None)  # a local model: no price
+    assert live_check.case_record(result, 1, 2000)["cost_usd"] is None
+    live_check.price_calls(result.calls, (0.0, 0.0))  # a ':free' model
+    assert live_check.case_record(result, 1, 2000)["cost_usd"] == 0.0
+    assert result.calls[0]["cost_source"] == "model price"
+    assert live_check.provider_settings(_ns(), _ROUTING)["price_per_1m"] == (0.0, 0.0)
+    assert live_check.provider_settings(_ns(model="v/paid", allow_paid=True), _ROUTING)["price_per_1m"] is None
+
+
+def test_report_path_is_timestamped_and_safe(tmp_path: Any) -> None:
+    import datetime as dt
+
+    path = live_check.report_path(tmp_path, dt.datetime(2026, 11, 24, 9, 5, 7), "openrouter", "nvidia/x:free")
+    assert path.name == "live_20261124-090507_openrouter-nvidia-x-free.json"
+
+
+def test_main_list_and_config_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    import logging
+
+    assert live_check.main(["--list"]) == 0
+    assert "t3_flange_bolt_count" in capsys.readouterr().out
+    try:
+        assert live_check.main(["--case", "nope"]) == 2
+    finally:
+        logging.disable(logging.NOTSET)  # main() silences logging for its run
+    assert "unknown case" in capsys.readouterr().err

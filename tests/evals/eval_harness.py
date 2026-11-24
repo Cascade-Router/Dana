@@ -107,6 +107,9 @@ class Scenario:
     # reply has been given.
     turn2_steps: list[Step] = field(default_factory=list)
     turn2_reply: str = ""
+    # Turns 3 and later, each (calls, reply); the live suite's reference
+    # solutions (tests/evals/live_cases.py) replay three-turn revisions.
+    extra_turns: list[tuple[list[Step], str]] = field(default_factory=list)
 
 
 @dataclass
@@ -207,6 +210,7 @@ class ScriptedModel:
         ]
         if scenario.turn2_steps:
             self._turns.append((list(scenario.turn2_steps), scenario.turn2_reply))
+        self._turns.extend((list(steps), reply) for steps, reply in scenario.extra_turns)
         self._turn = 0
         self._sequence, self._reply = self._turns[0]
         self._next = 0
@@ -249,35 +253,10 @@ def install(patch: Patch, setenv: SetEnv, run_ref: list[Run]) -> None:
     are ``monkeypatch.setattr``/``setenv`` under pytest (undone after each
     test) or plain setters in the scorecard script. ``run_ref[0]`` is the
     run in progress."""
-    import dana.api.server as server
-    import dana.core.model_provider as model_provider
     import dana.core.react_dispatch as rd
-    from dana.platform import factory
-    from dana.platform.mock import MockControlPlane, MockFreeCADEngine
     from dana.plugins.freecad import engine
 
-    for key, value in _ENV.items():
-        setenv(key, value)
-    # Load tiktoken's encoding now, before the network guard below: on a
-    # cold cache it downloads, and blocked it would leave _count_tokens on
-    # its len//3 estimate for the rest of the process.
-    rd._count_tokens("warm-up")
-    # Same for matplotlib's font cache, built on first use for the mock
-    # engine's blueprints: on Linux that build runs `fc-list`, which the
-    # subprocess guard would block (and fail the task) on CI.
-    import matplotlib
-
-    matplotlib.use("Agg")
-    from matplotlib import font_manager
-
-    font_manager.findfont("DejaVu Sans")
-    patch(model_provider, "ensure_dotenv_loaded", lambda: None)
-    patch(server, "get_cad_engine", lambda: MockFreeCADEngine())
-    # Plugin tools (run_full_manufacturing_pipeline) get their engine from
-    # the factory rather than from the server.
-    patch(factory, "get_cad_engine", lambda: MockFreeCADEngine())
-    patch(server, "get_control_plane", lambda: MockControlPlane())
-    patch(server, "_default_auto_approve", lambda: True)
+    install_mock_cad(patch, setenv)
     # ModelProvider is constructed afresh for every LLM call; the script's
     # position lives on the run.
     patch(rd, "ModelProvider", lambda **_k: run_ref[0].model)
@@ -306,10 +285,49 @@ def install(patch: Patch, setenv: SetEnv, run_ref: list[Run]) -> None:
     patch(socket.socket, "connect", loopback_only)
 
 
+def install_mock_cad(patch: Patch, setenv: SetEnv) -> None:
+    """The part of ``install`` a live-model run shares
+    (``scripts/live_check.py``): the eval environment variables, the mock CAD
+    engine on the server and the plugin factory, auto-approved tool calls,
+    and ``.env`` never reloaded mid-run. Leaves the model and the network
+    alone."""
+    import dana.api.server as server
+    import dana.core.model_provider as model_provider
+    import dana.core.react_dispatch as rd
+    from dana.platform import factory
+    from dana.platform.mock import MockControlPlane, MockFreeCADEngine
+
+    for key, value in _ENV.items():
+        setenv(key, value)
+    # Load tiktoken's encoding now, before the network guard below: on a
+    # cold cache it downloads, and blocked it would leave _count_tokens on
+    # its len//3 estimate for the rest of the process.
+    rd._count_tokens("warm-up")
+    # Same for matplotlib's font cache, built on first use for the mock
+    # engine's blueprints: on Linux that build runs `fc-list`, which the
+    # subprocess guard would block (and fail the task) on CI.
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import font_manager
+
+    font_manager.findfont("DejaVu Sans")
+    patch(model_provider, "ensure_dotenv_loaded", lambda: None)
+    patch(server, "get_cad_engine", lambda: MockFreeCADEngine())
+    # Plugin tools (run_full_manufacturing_pipeline) get their engine from
+    # the factory rather than from the server.
+    patch(factory, "get_cad_engine", lambda: MockFreeCADEngine())
+    patch(server, "get_control_plane", lambda: MockControlPlane())
+    patch(server, "_default_auto_approve", lambda: True)
+
+
 @contextmanager
-def standalone_environment(workspace: Path) -> Iterator[list[Run]]:
-    """``install`` outside pytest: the workspace redirected to ``workspace``
-    (tests/workspace_isolation.py), everything restored on exit."""
+def standalone_environment(
+    workspace: Path, installer: Callable[[Patch, SetEnv, list[Run]], None] | None = None
+) -> Iterator[list[Run]]:
+    """``install`` (or ``installer``) outside pytest: the workspace redirected
+    to ``workspace`` (tests/workspace_isolation.py), everything restored on
+    exit."""
     import dana.api.server  # noqa: F401 — loaded before the sweep, like everything it imports
     import dana.plugins.os.file_system as file_system
     from workspace_isolation import import_path_holders, workspace_redirects
@@ -329,7 +347,7 @@ def standalone_environment(workspace: Path) -> Iterator[list[Run]]:
         patch(module, attr, value)
     Path(file_system._SANDBOX_ROOT).mkdir(parents=True, exist_ok=True)
     run_ref: list[Run] = []
-    install(patch, setenv, run_ref)
+    (installer or install)(patch, setenv, run_ref)
     try:
         yield run_ref
     finally:
