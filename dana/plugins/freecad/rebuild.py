@@ -336,7 +336,9 @@ def rebuild(
 
     scratch = session_path.with_name("Session_Rebuild.FCStd")
     scratch.unlink(missing_ok=True)
-    final = plan.steps[-1]
+    # A trailing delete step leaves no object to report: the last one that builds.
+    final_pos = max(i for i, s in enumerate(plan.steps) if s["kind"] != "delete_objects")
+    final = plan.steps[final_pos]
     script = ir.render_ir_script(
         plan.steps, doc_mode="session", session_path=str(scratch), final_var=final["var"], marker=ok_marker
     )
@@ -349,7 +351,7 @@ def rebuild(
     os.replace(scratch, session_path)
 
     # The script reports only the final solid's box.
-    final_record = plan.record_of_step[-1]
+    final_record = plan.record_of_step[final_pos]
     boxes = {final_record: result["bounding_box"]} if result.get("bounding_box") else {}
     patched = _patched_records(records, applied, prepared["original"])
     call_log.replace(_with_bounding_boxes(patched, boxes, stale_from=min(i for i, _ in applied)))

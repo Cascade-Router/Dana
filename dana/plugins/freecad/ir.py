@@ -758,6 +758,31 @@ register_ir_kind(
     )
 )
 
+
+# delete_freecad_object — removes an abandoned solid and the build history
+# only it used (the list dispatch recorded), so a rebuild or an exported
+# macro ends with the same objects the live session did. ``var`` names no
+# object afterwards: renderers take their final object from the last
+# non-delete step (rebuild.rebuild).
+def _delete_objects_from_args(*, names: list[str], var: str = "obj", index: int = 1) -> dict[str, Any]:
+    return {"kind": "delete_objects", "var": var, "names": [str(n) for n in names], "index": index,
+            "tool_id": "delete_freecad_object"}
+
+
+def _delete_objects_from_record(rec: Any, index: int) -> dict[str, Any]:
+    names = rec.result.get("deleted") or rec.arguments.get("object_names") or [rec.arguments.get("object_name")]
+    return _delete_objects_from_args(names=[n for n in names if n], var=f"_deleted_{index}", index=index)
+
+
+register_ir_kind(
+    IRKindSpec(
+        kind="delete_objects",
+        tool_id="delete_freecad_object",
+        from_args=_delete_objects_from_args,
+        from_record=_delete_objects_from_record,
+    )
+)
+
 # ---------------------------------------------------------------------
 # import_and_solidify_mesh — a single atomic operation, NOT a composite,
 # despite genuinely needing several distinct FreeCAD state changes (Mesh ->

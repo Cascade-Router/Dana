@@ -803,6 +803,7 @@ _CAD_CREATE_TOOLS = frozenset(
 # replay makes the model non-rebuildable rather than silently dropped.
 _REBUILD_GEOMETRY_TOOLS = _CAD_CREATE_TOOLS | frozenset(
     {
+        "delete_freecad_object",  # replayed (IR "delete_objects"), never skipped
         "execute_freecad_script",
         "modify_existing_freecad_document",
         "modify_placement",
@@ -2708,8 +2709,9 @@ async def _run_react_loop(
                     "content": (
                         f"VALIDATION FAILED: the CAD session holds {len(loose)} separate solids, but one part was asked for: "
                         f"{_loose_solids_text(loose)}. Finish it: cut each helper (hole, slot, countersink "
-                        "cylinder) out of the main solid with perform_freecad_boolean operation='cut', or fuse "
-                        "pieces that belong to the part with operation='union'. Use the current names above. "
+                        "cylinder) out of the main solid with perform_freecad_boolean operation='cut', fuse "
+                        "pieces that belong to the part with operation='union', and remove an abandoned attempt "
+                        "or a stray copy with delete_freecad_object(object_name=...). Use the current names above. "
                         "If the user really wants separate bodies, say so in your reply."
                     ),
                 }

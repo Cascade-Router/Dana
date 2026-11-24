@@ -157,6 +157,10 @@ def final_solids(records: list[CadCallRecord]) -> dict[str, frozenset[int]]:
     body_tip: str | None = None
     for index, rec in enumerate(records):
         result = rec.result if isinstance(rec.result, dict) else {}
+        if rec.ok and rec.tool_id == "delete_freecad_object":
+            for gone in result.get("deleted") or (rec.arguments or {}).get("object_names") or []:
+                live.pop(str(gone), None)
+            continue
         name = result.get("name")
         if not rec.ok or not isinstance(name, str) or rec.tool_id in NON_SOLID_TOOLS:
             continue

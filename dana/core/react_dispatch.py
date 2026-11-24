@@ -2487,6 +2487,24 @@ def _consumer_of(dag: dict[str, Any], name: str) -> str | None:
     return found[-1] if found else None
 
 
+def _exclusive_lineage(name: str) -> list[str]:
+    """``name`` and every object it was built from that nothing else uses,
+    leaf first. Deleting a boolean's result in FreeCAD un-hides its
+    operands, so an abandoned attempt goes with its own history or its
+    plate and cutters come back as new loose solids."""
+    dag = get_topology_dag()
+    doomed = [name]
+    frontier = [name]
+    while frontier:
+        node = frontier.pop()
+        for source in [edge["source"] for edge in dag["edges"] if edge["target"] == node]:
+            users = {edge["target"] for edge in dag["edges"] if edge["source"] == source}
+            if source not in doomed and users <= set(doomed):
+                doomed.append(source)
+                frontier.append(source)
+    return doomed
+
+
 def _reject_lossy_references(tool_id: str, arguments: dict[str, Any]) -> None:
     """Stale-target guard. A boolean's base that a later operation consumed
     is redirected to its living leaf on purpose (a live run's slot cut named
@@ -2501,6 +2519,15 @@ def _reject_lossy_references(tool_id: str, arguments: dict[str, Any]) -> None:
     3. Base and tool (or two ``objects`` entries) resolving to one solid.
     """
     dag = get_topology_dag()
+    if tool_id == "delete_freecad_object":
+        target = str(arguments.get("object_name") or "").strip()
+        users = sorted({edge["target"] for edge in dag["edges"] if edge["source"] == target})
+        if users:
+            raise RuntimeError(
+                f"delete_freecad_object: '{target}' is part of {users} (a later operation was built on it), so "
+                f"deleting it would break them. Delete the standing solid instead: '{resolve_living_leaf(target)}'."
+            )
+        return
     if not dag["edges"]:
         return
     name = arguments.get("name")
@@ -2552,6 +2579,11 @@ def _apply_topology_redirects(
     raises instead of substituting.
     """
     _reject_lossy_references(tool_id, arguments)
+    if tool_id == "delete_freecad_object":
+        # The recorded arguments carry the whole list, so a rebuild deletes
+        # exactly what this call deleted.
+        target = str(arguments.get("object_name") or "").strip()
+        return {**arguments, "object_names": _exclusive_lineage(target)}, [], None
     keys = _TOPOLOGY_INPUT_ARG_KEYS.get(tool_id, ())
     # export_freecad_model and create_freecad_loft both have NO entry in
     # _TOPOLOGY_INPUT_ARG_KEYS at all (their own object references are
@@ -5386,6 +5418,32 @@ def _tool_generate_simulation_wrapper(args: dict[str, Any], _engine: Any, _cp: A
     )
 
 
+def _tool_delete_freecad_object(args: dict[str, Any], engine: Any, _cp: Any) -> dict[str, Any]:
+    """Phase 14: the loose-solid guard's cleanup path. Dispatch has already
+    refused a solid something was built on and expanded ``object_names`` to
+    its exclusive build history (``_exclusive_lineage``); a rebuild replays
+    that recorded list as is."""
+    target = str(args.get("object_name") or "").strip()
+    names = [str(n) for n in args.get("object_names") or [target] if str(n).strip()]
+    if not names:
+        return {"ok": False, "error": "delete_freecad_object requires object_name"}
+    result = engine.delete_objects(names)
+    if not result.get("ok"):
+        return result
+    dag = get_topology_dag()
+    gone = set(result.get("deleted") or names)
+    for name in gone:
+        _object_registry().pop(name, None)
+        dag["nodes"].pop(name, None)
+    dag["edges"][:] = [e for e in dag["edges"] if e["source"] not in gone and e["target"] not in gone]
+    history = [n for n in names if n != target]
+    return {
+        "ok": True,
+        "deleted": sorted(gone),
+        "message": f"Deleted '{target}'" + (f" and its build history ({', '.join(history)})." if history else "."),
+    }
+
+
 def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp: Any) -> dict[str, Any]:
     object_name = str(args.get("object_name") or "").strip()
     if not object_name:
@@ -5545,6 +5603,7 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any], Any, Any], dict[str, Any]]] =
     "generate_assembly_bom": _tool_generate_assembly_bom,
     "generate_simulation_wrapper": _tool_generate_simulation_wrapper,
     "create_freecad_feature_on_face": _tool_create_freecad_feature_on_face,
+    "delete_freecad_object": _tool_delete_freecad_object,
     "batch_pattern_array": _tool_batch_pattern_array,
     "insert_standard_part": _tool_insert_standard_part,
     "resync_workspace": _tool_resync_workspace,
@@ -5997,6 +6056,7 @@ _VALIDATION_TOOL_IDS = _POST_PLAN_TOOL_IDS | {
 
 _FREECAD_TOOL_IDS = frozenset(
     {
+        "delete_freecad_object",
         "update_cad_parameters",
         "create_freecad_box",
         "create_freecad_cylinder",
@@ -6088,6 +6148,7 @@ _FREECAD_TOOL_IDS = frozenset(
 # with domain="freecad_full".
 _FREECAD_ESSENTIAL_TOOL_IDS = frozenset(
     {
+        "delete_freecad_object",
         "update_cad_parameters",
         "create_freecad_box",
         "create_freecad_cylinder",
@@ -6881,6 +6942,12 @@ def _llm_tools_schema(
 # final payload at _TOOL_TOKEN_BUDGET tokens no matter how many domains fed
 # into it.
 _TOOL_TOKEN_BUDGET = 2000
+# Optional, relevance-ranked tools fill a capped phase only to this mark,
+# not to the budget: filling to the budget put every such turn at 1,990-1,999
+# tokens, so adding any tool or sentence anywhere risked a breach. What a
+# phase must keep (core tools, a task's declared tools) may still use the
+# full budget.
+_TOOL_FILL_TARGET = 1850
 
 # Secondary, purely defensive ceiling alongside the token budget — without
 # it, a turn with many cheap/trivial schemas (rare, but not impossible) could
@@ -6994,13 +7061,13 @@ def _cap_schemas_by_token_budget(
 
     kept_ids = [t for t in by_id if t in must_keep]
     remaining = [t for t in by_id if t not in must_keep]
-    if remaining and len(kept_ids) < _MAX_ACTIVE_TOOLS and _list_cost(kept_ids) < _TOOL_TOKEN_BUDGET:
+    if remaining and len(kept_ids) < _MAX_ACTIVE_TOOLS and _list_cost(kept_ids) < _TOOL_FILL_TARGET:
         ranked = _rank_by_relevance(remaining, query)
         ranked.sort(key=lambda tool_id: tool_id not in prefer)  # stable: preferred first, by relevance
         for tool_id in ranked:
             if len(kept_ids) >= _MAX_ACTIVE_TOOLS:
                 break
-            if _list_cost([*kept_ids, tool_id]) > _TOOL_TOKEN_BUDGET:
+            if _list_cost([*kept_ids, tool_id]) > _TOOL_FILL_TARGET:
                 continue  # doesn't fit — a smaller, lower-ranked tool still might
             kept_ids.append(tool_id)
     # Preserve `schemas`' original relative order rather than kept_ids'

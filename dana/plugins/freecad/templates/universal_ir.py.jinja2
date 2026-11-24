@@ -324,6 +324,12 @@ if {{ step.var }} is None:
 setattr({{ step.var }}, {{ step.parameter_name|pyrepr }}, {{ step.new_value|pyrepr }})
 doc.recompute()
 
+{% elif step.kind == "delete_objects" %}
+{% for doomed in step.names %}
+if doc.getObject({{ doomed|pyrepr }}) is not None:
+    doc.removeObject({{ doomed|pyrepr }})
+{% endfor %}
+doc.recompute()
 {% elif step.kind == "modify_placement" %}
 {{ step.var }} = doc.getObject({{ step.target_object|pyrepr }})
 if {{ step.var }} is None:

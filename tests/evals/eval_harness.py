@@ -69,7 +69,10 @@ PHASE_TARGETS = {"planning": 2000, "executing": 2000, "validating": 2000, "done"
 # carried the whole core set). Executing without declared tools, validating
 # and the wrap-up turn fill optional tools by relevance until the budget runs
 # out (1,950-1,998 here), so their ceiling is the budget itself.
-TOOL_TOKEN_CEILINGS = {"planning": 1521, "executing": 2000, "validating": 2000, "done": 2000}
+# Phase 14: optional tools fill a capped phase to react_dispatch's
+# _TOOL_FILL_TARGET (1,850), not to the budget, so a schema change no longer
+# lands every capped turn at 1,990-1,999; the ceilings ratchet down with it.
+TOOL_TOKEN_CEILINGS = {"planning": 1521, "executing": 1850, "validating": 1850, "done": 1850}
 _ENV = {"DANA_HEADLESS": "true", "DANA_OS_DRY_RUN": "1", "DANA_CONTEXT_DISTILL": "0", "DANA_AUTO_APPROVE": "0"}
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 

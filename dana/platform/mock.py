@@ -643,6 +643,21 @@ def _resolve_mock_name(name: str | None) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _fresh_mock_name(base: str) -> str:
+    """A default result name the way FreeCAD makes one: ``Cut``, then
+    ``Cut001``, ``Cut002``. Reusing ``Cut`` for a second default-named cut
+    replaced the consumed first one's entry, put a cycle in the topology
+    graph, and made strict tools refuse the live solid as "consumed" (Phase
+    13's live run A gave up on a correct repair that way)."""
+    registry = _mock_object_registry()
+    if base not in registry:
+        return base
+    index = 1
+    while f"{base}{index:03d}" in registry:
+        index += 1
+    return f"{base}{index:03d}"
+
+
 def _register_mock_object(name: str, path: Path, placement: Sequence[float] = (0.0, 0.0, 0.0), yaw: float = 0.0) -> None:
     """Records a freshly created object and the placement its mesh was baked
     at, so position_assembly_part can move it later."""
@@ -820,7 +835,7 @@ class MockFreeCADEngine(BaseCADEngine):
                 return {"ok": False, "error": f"apply_boolean: path not found for {obj_name!r}: {obj_path}"}
             paths.append(path)
 
-        resolved_name = name or default_names[op]
+        resolved_name = name or _fresh_mock_name(default_names[op])
         meshes = [trimesh.load(p, force="mesh") for p in paths]
         try:
             # Sequential pairwise reduction — N-ary fuse/intersect isn't a
@@ -883,7 +898,7 @@ class MockFreeCADEngine(BaseCADEngine):
         if not target.is_file():
             return {"ok": False, "error": f"apply_edge_operation: target_path not found: {target_path}"}
 
-        resolved_name = name or default_names[op]
+        resolved_name = name or _fresh_mock_name(default_names[op])
         face_targeted = face_centroid is not None
         # The geometry isn't simulated, but feasibility is: OCC cannot round
         # or bevel an edge by half or more of the shortest edge it meets
@@ -2739,7 +2754,7 @@ class MockFreeCADEngine(BaseCADEngine):
             result_mesh = base_mesh
             engine_note = f"{_MOCK_NOTE_CAD}; boolean engine unavailable, returned base unmodified"
 
-        resolved_name = name or default_names[op]
+        resolved_name = name or _fresh_mock_name(default_names[op])
         out_path = _mesh_output_path(resolved_name)
         result_mesh.export(out_path)
         _mock_object_registry()[resolved_name] = str(out_path)
@@ -2758,6 +2773,18 @@ class MockFreeCADEngine(BaseCADEngine):
             "driver": "mock",
             "note": engine_note,
         }
+
+    def delete_objects(self, object_names: list[str]) -> dict[str, Any]:
+        """The real engine's delete_objects on this session's registries."""
+        resolved = [_resolve_mock_name(n) for n in object_names or []]
+        missing = [n for n, r in zip(object_names or [], resolved) if r is None]
+        if missing or not resolved:
+            return {"ok": False, "error": f"delete_objects: no object named {missing or object_names!r} in this session"}
+        for name in resolved:
+            _mock_object_registry().pop(name, None)
+            _mock_placement_registry().pop(name, None)
+            _mock_boolean_registry().pop(name, None)
+        return {"ok": True, "deleted": resolved, "driver": "mock"}
 
     def batch_pattern_array(
         self,

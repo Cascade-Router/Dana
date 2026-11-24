@@ -589,6 +589,11 @@ class RealFreeCADEngine(BaseCADEngine):
             )
         )
 
+    def delete_objects(self, object_names: list[str]) -> dict[str, Any]:
+        from dana.plugins.freecad import engine
+
+        return json.loads(engine.delete_objects(object_names))
+
     def batch_pattern_array(
         self,
         source_path: str,

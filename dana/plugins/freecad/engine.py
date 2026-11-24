@@ -4823,6 +4823,51 @@ def apply_edge_operation(
 
 _VECTOR_PARAMETER_NAMES = frozenset({"placement", "placement.base"})
 
+_DELETE_OBJECT_SCRIPT = ("""\
+import FreeCAD as App
+
+""" + _SESSION_OPEN_SNIPPET + """\
+_doomed = []
+for _n in {names!r}:
+    _obj = doc.getObject(_n) or next((o for o in doc.Objects if o.Label == _n), None)
+    if _obj is None:
+        raise RuntimeError("no object named " + _n + " in the session document")
+    _doomed.append(_obj)
+_names = set(o.Name for o in _doomed)
+for _obj in _doomed:
+    _users = sorted(o.Name for o in _obj.InList if o.Name not in _names)
+    if _users:
+        raise RuntimeError(_obj.Name + " is used by " + ", ".join(_users) + "; delete those first")
+for _obj in _doomed:  # dependents first: the list starts at the leaf
+    doc.removeObject(_obj.Name)
+doc.recompute()
+""" + _SESSION_SAVE_SNIPPET + """\
+print("{marker} path=" + _session_path)
+""")
+
+
+def delete_objects(object_names: Sequence[str]) -> str:
+    """Removes a standing solid and the build history only it used (an
+    abandoned attempt, a stray helper) from the session document, dependents
+    first, in one FreeCADCmd run. FreeCAD refuses, and nothing changes, when
+    anything outside the list is built on one of them."""
+    names = [str(n).strip() for n in object_names or [] if str(n).strip()]
+    if not names:
+        return _error("delete_objects requires at least one object name")
+    if is_dry_run_enabled():
+        return _dry_run_result("delete_objects", deleted=names)
+    missing = _require_session_document("delete_objects")
+    if missing:
+        return missing
+    session_path = _session_document_path()
+    result = _run_freecad_script(_DELETE_OBJECT_SCRIPT.format(
+        session_path=str(session_path), session_doc_name=_SESSION_DOCUMENT_NAME, names=names, marker=_OK_MARKER,
+    ))
+    if not result["ok"]:
+        return _error(f"delete_objects failed: {result['error']}")
+    return _ok(deleted=names, path=str(session_path))
+
+
 def modify_parameter(
     target_object: str,
     parameter_name: str,

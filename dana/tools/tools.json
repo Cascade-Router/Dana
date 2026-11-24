@@ -34,14 +34,14 @@
           "type": "array",
           "items_type": "number",
           "required": false,
-          "description_en": "[x, y, z] of the active canvas selection, copied verbatim; only when the user says 'this' or 'here'."
+          "description_en": "Canvas selection point, verbatim; only when the user says 'this' or 'here'."
         },
         {
           "name": "target_normal",
           "type": "array",
           "items_type": "number",
           "required": false,
-          "description_en": "[nx, ny, nz] normal of the active canvas selection, copied verbatim."
+          "description_en": "Canvas selection normal, verbatim."
         },
         {
           "name": "placement_x",
@@ -90,14 +90,14 @@
           "type": "array",
           "items_type": "number",
           "required": false,
-          "description_en": "[x, y, z] of the active canvas selection, copied verbatim; only when the user says 'this' or 'here'."
+          "description_en": "Canvas selection point, verbatim; only when the user says 'this' or 'here'."
         },
         {
           "name": "target_normal",
           "type": "array",
           "items_type": "number",
           "required": false,
-          "description_en": "[nx, ny, nz] normal of the active canvas selection, copied verbatim."
+          "description_en": "Canvas selection normal, verbatim."
         },
         {
           "name": "placement_x",
@@ -134,14 +134,14 @@
           "type": "array",
           "items_type": "number",
           "required": true,
-          "description_en": "[x, y, z] of the active canvas selection, copied verbatim; only when the user says 'this' or 'here'."
+          "description_en": "Canvas selection point, verbatim; only when the user says 'this' or 'here'."
         },
         {
           "name": "target_normal",
           "type": "array",
           "items_type": "number",
           "required": true,
-          "description_en": "[nx, ny, nz] normal of the active canvas selection, copied verbatim."
+          "description_en": "Canvas selection normal, verbatim."
         }
       ]
     },
@@ -1460,6 +1460,18 @@
           "type": "string",
           "required": false,
           "description_en": "Name for the resulting object after the cut/add. Defaults to 'Cut' or 'Fusion'."
+        }
+      ]
+    },
+    {
+      "id": "delete_freecad_object",
+      "description_en": "Deletes a standing solid nothing was built from (an abandoned attempt or a stray helper); refuses one a later operation used.",
+      "parameters": [
+        {
+          "name": "object_name",
+          "type": "string",
+          "required": true,
+          "description_en": "Name of the solid to delete."
         }
       ]
     },

@@ -718,6 +718,14 @@ class BaseCADEngine(ABC):
         of that diameter at the hole's mouth."""
 
     @abstractmethod
+    def delete_objects(self, object_names: list[str]) -> dict[str, Any]:
+        """Remove a standing solid and the build history only it used (an
+        abandoned attempt, a stray helper) from the session, dependents
+        first; fails when anything outside the list is built on them.
+        Returns ``{"ok", "deleted": [names]}``, never a ``name``/``path``
+        pair (it creates no object)."""
+
+    @abstractmethod
     def batch_pattern_array(
         self,
         source_path: str,
