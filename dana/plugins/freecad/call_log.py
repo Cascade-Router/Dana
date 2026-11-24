@@ -123,6 +123,8 @@ CONSUMING_ARGS: dict[str, tuple[str, ...]] = {
     "create_freecad_feature_on_face": ("object_name",),
     "create_freecad_pad": ("sketch_name",),
     "create_freecad_pocket": ("sketch_name",),
+    # The pattern's compound holds a copy at the source's own position.
+    "batch_pattern_array": ("source_object",),
 }
 # PartDesign features: each new one is the Body's tip and replaces the last.
 BODY_TOOLS = frozenset({

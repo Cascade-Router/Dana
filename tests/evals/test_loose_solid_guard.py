@@ -170,6 +170,16 @@ def test_loose_solids_and_assembly_intent() -> None:
     assert has_assembly([*records, _rec("create_assembly_mate", name="Mate")])
 
 
+def test_a_pattern_replaces_its_source() -> None:
+    """The Kobayashi checkerboard: one tile, then an 8 x 8 compound of it."""
+    records = [
+        _rec("create_freecad_box", name="Tile", type="Part::Box", bounding_box=[0, 0, 0, 10, 10, 2]),
+        _rec("batch_pattern_array", name="Board", type="Part::Compound", bounding_box=[0, 0, 0, 80, 80, 2],
+             args={"source_object": "Tile", "pattern_type": "grid", "count_x": 8, "count_y": 8}),
+    ]
+    assert [s["name"] for s in loose_solids(records)] == ["Board"]
+
+
 # --- the stale-target guard -------------------------------------------------------------
 
 
