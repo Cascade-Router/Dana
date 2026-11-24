@@ -532,6 +532,17 @@ class CaseResult:
         return modes
 
 
+def _event_record(event: dict[str, Any]) -> dict[str, Any]:
+    """A tool event for the report; a failed call keeps what the model was
+    told (Phase 13's first live rerun could not say why repairs failed)."""
+    record = {"tool_id": event.get("tool_id"), "status": event.get("status")}
+    if event.get("status") != "success":
+        output = event.get("output") or {}
+        reason = output.get("reason") or output.get("error") or event.get("error") or ""
+        record["reason"] = redact(str(reason))[:240]
+    return record
+
+
 def _session(session_id: str) -> dict[str, Any] | None:
     import dana.api.server as server
 
@@ -642,9 +653,7 @@ def run_case(case: LiveCase, run_ref: list[Run], model_factory: Callable[[Run], 
                 result.reply, result.timed_out = _receive_turn(ws, run, turn_timeout_s, result.approvals_denied)
                 result.duration_s = time.perf_counter() - turn_started
                 result.calls = run.extra.get("calls", [])[calls_before:]
-                result.tool_events = [
-                    {"tool_id": e.get("tool_id"), "status": e.get("status")} for e in run.tool_events[events_before:]
-                ]
+                result.tool_events = [_event_record(e) for e in run.tool_events[events_before:]]
                 tokens = run.tool_tokens[tokens_before:]
                 over = [t for t in tokens if t > rd._TOOL_TOKEN_BUDGET]
                 result.checks.append(Check(

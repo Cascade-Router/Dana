@@ -1,6 +1,6 @@
 # Dānā — handoff for a research & development agent
 
-**As of:** 2026-11-24 · **HEAD:** the live-benchmark commit on top of `630e371` (`630e371` = `origin/main`; the new commit is local, not pushed) · **CI:** Build, Hugging Face sync and website deploy all green on `630e371`.
+**As of:** 2026-11-24 · **HEAD:** the Phase 13 docs commit on `main`; Phase 12 (`a43f59d`) and Phase 13 (`b9ff867` `d0e0755` `db9f65e` `7deaddf`) are local, not pushed (`630e371` = `origin/main`) · **CI:** Build, Hugging Face sync and website deploy all green on `630e371`.
 
 This brief covers what the repository is, what has been built and verified, the rules that keep it working, and the open problems worth researching. Read `README.md` and `ARCHITECTURE.md` next: `ARCHITECTURE.md` is also read by the agent at runtime, so keep it accurate.
 
@@ -27,7 +27,7 @@ It is published as an engineering portfolio piece (AGPL-3.0).
 
 | Check | Result | Command |
 |---|---|---|
-| pytest | **1,669 passed, 3 skipped, 0 failed** (1,672 collected; CI on `630e371`: Python 3.12 on Linux, coverage ≈68%) | `.venv/Scripts/python -m pytest -q` (~12 min) |
+| pytest | **1,695 passed, 3 skipped, 0 failed** (1,698 collected; CI on `630e371`: Python 3.12 on Linux, coverage ≈68%) | `.venv/Scripts/python -m pytest -q` (~6–12 min) |
 | Live benchmark, offline | **12/12 reference solutions pass every check** (scripted model, real loop, mock engine, no network) | `pytest tests/evals/test_live_harness.py` |
 | Offline agent evals | **7/7 tasks; 0 of 70 turns over 2,000 tool-schema tokens** | `python scripts/run_offline_evals.py` |
 | Kobayashi Maru gauntlet | **5/5** on the mock engine and on real FreeCAD | `python scripts/run_kobayashi_maru.py --mock` |
@@ -37,6 +37,7 @@ It is published as an engineering portfolio piece (AGPL-3.0).
 | Live check (paid) | DeepSeek built a 40×30×10 plate with a centred hole: 6 LLM calls, ~27k prompt tokens, 15 s, exact volume | — |
 | Live check (free, two turns) | `nemotron-3.5-lightning:free`, **$0.00**. Turn 1 builds the plate, the user lengthens it to 60 mm in the Parameters tab, and turn 2 ("change the hole radius to 6 mm") is one `update_cad_parameters` call. 3 consecutive correct runs, 16,876.28 mm³ exact, ≤1,999 tool tokens per turn | before `live_check.py`; harness not kept |
 | Live benchmark baseline (free) | `nemotron-3.5-lightning:free`, **$0.00**, one case per tier: **0/3 cases, 1/4 turns** (Tier 3 turn 1 exact); **0 of 88 calls over 2,000** (max 1,999); 591k prompt + 61k completion tokens, 409 s. Failure patterns in §6.1 | `python scripts/live_check.py --case t1_mounting_plate --case t2_sensor_bracket --case t3_hole_spacing_fillets` |
+| Live benchmark after Phase 13 (free) | Same 3 cases, two runs, **$0.00**: **0/3 cases, 0/4 turns** both times; 0 of 215 calls over 2,000 (max 1,999). Run A: 125 calls, 901k + 130k tokens, 892 s. Run B: 90 calls, 599k + 48k tokens, 369 s. The targeted behaviour changed: 0 `modify_freecad_parameter(Placement)` calls (9 before), run B's re-spacing turn was 2 calls with one `update_cad_parameters` (18 before), and pockets on a Part box went 6 → 4 → 0. The failures moved downstream (§6.1). `--all` was not run (the brief's gate is ≥2/3). The local model was not run: Ollama is installed, but its server was not running | same command |
 
 Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1,993 · validating 1,989 · wrap-up 1,991 (budget 2,000; planning is 1,637 once a session has geometry and the edit tool is offered).
 
@@ -92,7 +93,8 @@ Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1
 | 9 | Kobayashi Maru back to 5/5 (mock and FreeCAD); adaptive schema compaction for heavy tasks; working Gymnasium reward and termination in the sim wrappers; packaging ships `routing_config.yaml` and `ARCHITECTURE.md` and never a developer's `settings.json` | `4e16eca` `9aa6a8d` `c913545` `bd3f1b3` |
 | 10 | Turn-2 continuity (CAD state block) and `update_cad_parameters`; sketch-to-CAD eval with a 0-token OCR fix; mock 2D blueprints and DXF | `6f47180` `96916b4` `6fc6e9e` |
 | 11 | CI fixed (matplotlib `fc-list` under the subprocess guard); catalog sync merged and its workflow made policy-proof; silhouettes and dashed hidden lines in mock drawings plus a DXF button; mock STEP export (FreeCAD reads it back as the identical solid); live two-turn check at $0.00 with four fixes | `a11e278` `5297da6` `8b13333` `92a13d5` `1dfd886` `c346b5e` `de3769e` |
-| 12 | Live-model benchmark: `scripts/live_check.py`, 12 tiered cases with deterministic checks and offline-verified reference solutions, a $0 baseline; mock `create_sketch_extrude` now registers its solid | the commit after `630e371` |
+| 12 | Live-model benchmark: `scripts/live_check.py`, 12 tiered cases with deterministic checks and offline-verified reference solutions, a $0 baseline; mock `create_sketch_extrude` now registers its solid | `a43f59d` |
+| 13 | The three baseline patterns: a loose-solid wrap-up guard and a lossy-reference guard on booleans; a pocket on a Part solid fails fast toward `create_freecad_feature_on_face`, which gains `countersink_diameter`; box/cylinder `placement_x/y/z` are rebuild parameters, and the state block lists every parameter grouped per call. Live reports now keep each failed call's error text | `b9ff867` `d0e0755` `db9f65e` `7deaddf` |
 
 Recurring lesson: **every live-model run found Dana-side defects that scripted tests could not.** Each run so far led to fixes in descriptions, error text, phase offering or prompt wording, each locked in afterwards by a deterministic test.
 
@@ -102,13 +104,15 @@ Recurring lesson: **every live-model run found Dana-side defects that scripted t
 
 Ordered roughly by expected value. Each item states what is known, not what is assumed.
 
-1. **Live-model evaluation at scale.** `scripts/live_check.py` now runs 12 tiered cases with code-checked results (§7). The baseline is one free model, one case per tier, one run each: 0/3 cases and 1/4 turns, with the token budget held on every call. Three Dana-side patterns showed up, each a candidate fix to lock in with a test:
-   - *Loose solids:* every failing turn left 2–4 separate solids (uncut tool bodies, a padded second plate, a cut taken from a consumed original), and the final reply didn't say so. A deterministic "how many solids does the session hold" note in the wrap-up turn, or in the CAD state block, might catch it.
-   - *Hole route:* the model reached for sketch→pocket on a Part box (a pocket needs a Body) instead of `create_freecad_feature_on_face`, and ran out of its 30 iterations. Look at what the pocket error and `search_tool_catalog` tell it.
-   - *Placement isn't a parameter:* `update_cad_parameters` exposes sizes and face-feature `u`/`v`, not a primitive's `placement_*`, so "change the hole spacing" on cylinder-cut holes has no zero-token route. The model looped on `modify_freecad_parameter(Placement)`. Separately, the ≤200-token state block truncates parameters ("+7 more"); an unknown key's error lists them all.
-   *Research:* `--repeat` runs for success rates, more free models, the paid lane, and the local model (item 3).
+1. **Live-model evaluation at scale.** `scripts/live_check.py` runs 12 tiered cases with code-checked results (§7). On `nemotron-3.5-lightning:free`, one case per tier: the Phase 12 baseline was 0/3 cases and 1/4 turns, and Phase 13's two reruns were 0/3 and 0/4. The three Phase 12 patterns are fixed and the model's behaviour changed (§2, WHITE_PAPER §5.3), but what stops it now is further downstream. Candidate Phase 14 work, each worth a test that replays the run's calls (`tool_args` and error `reason`s are in the JSON):
+   - *No way to delete an abandoned attempt:* the model rebuilt a part correctly from scratch, but the first attempt stays loose, and the loose-solid guard asks for a cut or fuse it cannot give. A `delete_freecad_object` tool needs mock, FreeCAD, IR and rebuild support, plus schema tokens: a design decision.
+   - *Cuts that miss:* hole cylinders placed as if the plate were centred on the origin (a box is placed by its corner) cut nothing, or a notch at the edge, and "succeed". A deterministic note when a cut removes nothing, or when the tool's box lies mostly outside the base's, would surface it.
+   - *Plan friction:* after its own `insert_task` calls the model was refused a valid hole cut as "out of order" until the repeat guard stopped the turn, and `create_plan` refuses to replace an active plan.
+   - *Name bookkeeping:* after a face feature consumes its target, the model keeps naming the original even though the error names the successor. Unambiguous linear chains could redirect like booleans do; the strict refusal was deliberate (Fix #3), so this needs a decision.
+   (Phase 12 docs said t2's slot cut from the original plate dropped both holes. It didn't: the boolean redirect kept them.)
+   *Research:* `--repeat` for success rates (the two reruns differ as much as before and after), more free models, the paid lane, and the local model (item 3).
 2. **Deterministic sketch→CAD.** OCR-grounded blueprint numbers pass through the LLM before becoming tool arguments, a transcription risk. *Research:* a blueprint→IR executor (primitives + relationship offsets → placed geometry), and how it should interact with the plan gate.
-3. **Small/local model reliability.** The design target is `qwen2.5-coder:14b` at 8k context, but recent live checks used cloud models. *Research:* measure the local model with `scripts/live_check.py --provider local --model qwen2.5-coder:14b --num-ctx 8192` (not yet run); study whether compaction levels hurt tool-call accuracy.
+3. **Small/local model reliability.** The design target is `qwen2.5-coder:14b` at 8k context, but recent live checks used cloud models. *Research:* measure the local model with `scripts/live_check.py --provider local --model qwen2.5-coder:14b --num-ctx 8192` (not yet run: on 2026-11-24 Ollama was installed but not running); study whether compaction levels hurt tool-call accuracy.
 4. **Tool-description engineering as a measurable variable.** Several fixes were one-sentence wording changes (placement origin, "not a bounding-box corner"). *Research:* A/B description variants against live models, given that only the first sentence survives minification.
 5. **Mock-engine fidelity.** Topology is approximated by smooth mesh regions; STEP is faceted (no analytic surfaces); hidden-line classification uses each edge's midpoint (partially hidden edges are all-or-nothing); per-part drawing sheets need FreeCAD.
 6. **Manufacturing on real hardware.** Slicing and printer dispatch have only been tested against mocks.
@@ -131,5 +135,6 @@ Ordered roughly by expected value. Each item states what is known, not what is a
   - *Approvals:* auto-approve covers geometry; always-prompt tools (`execute_freecad_script`) are denied and recorded.
   - *Output:* the table on stdout and the JSON in `reports/live_eval/` (gitignored), with per-call phase, tool tokens, provider, usage, cost, the chosen tools and their arguments, and every check.
   - *When:* it costs nothing on the free tier but needs network and a key, so it isn't in CI or in the verify list above. Run it after changing tool descriptions, prompts or phase offering.
+  - *Diagnosing:* each failed call in the report carries the error the model was told (`tool_events[].reason`), and each LLM call its tool arguments (`calls[].tool_args`).
   - *Changing a case:* edit `tests/evals/live_cases.py` and keep its reference solution passing (`pytest tests/evals/test_live_harness.py`).
 - **Docs to keep true:** `README.md` (claims and test count), `ARCHITECTURE.md` (model-facing), `docs/WHITE_PAPER.md` (evaluation numbers), `website/src` (copy and test count).

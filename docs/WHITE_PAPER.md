@@ -133,15 +133,44 @@ Writing the reference solutions found one more mock defect: `create_freecad_sket
 
 **Baseline, `nemotron-3.5-lightning:free`, $0.00** (one case per tier, 88 LLM calls, 409 s): 0 of 3 cases passed and 1 of 4 turns passed. No call exceeded the 2,000-token budget (maximum 1,999). Tier 3's first turn was exact: a 120 × 50 × 8 mm plate, holes 80 mm apart, a 2 mm fillet in the lineage, 47,200.91 mm³, in 10 calls. The failures fall into three patterns:
 
-- **Loose solids.** Every failing turn ended with 2–4 separate solids: tool bodies never cut (countersinks modelled as cylinders sitting on the plate), a second plate padded from a sketch instead of a hole cut, a slot cut from the original block rather than the latest result (which dropped both holes), and stray primitives made during an edit. The model's final reply did not mention any of them.
+- **Loose solids.** Every failing turn ended with 2–4 separate solids: tool bodies never cut (countersinks modelled as cylinders sitting on the plate), a second plate padded from a sketch instead of a hole cut, and stray primitives made during an edit, including a helper re-created under a name an earlier cut had consumed. The model's final reply did not mention any of them. (A first version of this paper also said a slot cut from the original block dropped both holes. That was wrong: the boolean redirected the stale name to the latest result, and the main plate kept both holes and the slot.)
 - **The wrong route to a hole.** For the mounting plate the model never used `create_freecad_feature_on_face`. It tried a PartDesign sketch and pocket on a Part box (a pocket needs a Body), retried the sketch geometry format, and hit the 30-iteration cap.
 - **Edits Dana cannot express as parameters.** Re-spacing holes built from placed cylinders needs a placement change. `update_cad_parameters` exposes sizes (and face-feature `u`/`v`), not primitive placements, so the model called `modify_freecad_parameter(Placement)` until the repeated-call guard stopped it.
+
+**Phase 13 fixes and what they changed.** Each pattern got a deterministic fix, locked in by tests that replay the baseline's own calls:
+
+- *Loose solids.* A final reply is sent back, twice at most, while the session holds several solids nobody asked for; the message names each with its type and box. Separate bodies pass when they were asked for, assembled or mated, or when the model, once told, says so. Booleans now refuse three lossy references, naming the current solid: a new object reusing a consumed name, a tool already combined, and operands that resolve to one solid. The useful redirect of a stale base stays.
+- *Hole route.* A pocket on a plain Part solid fails before the engine runs, naming the one call that cuts the hole. `create_freecad_feature_on_face` gains a 90° `countersink_diameter`; FreeCAD's volume matches the hand calculation to 1e-6. The tool's first sentence now says "hole, slot or countersink", for +5 schema tokens.
+- *Positional edits.* Boxes and cylinders expose `placement_x/y/z`, and the rebuild re-cuts everything built on a moved primitive, on the mock and in FreeCAD. The state block lists only standing solids and groups parameters per call: the baseline's cylinder-built plate shows all 14 parameters in 178 tokens, where the old format showed 5 and "+7 more".
+
+Two reruns of the same three cases on the same free model, at $0.00, both passed **0 of 3** cases and 0 of 4 turns. No call went over 2,000 tokens.
+
+| | Phase 12 (`a43f59d`) | Phase 13, run A | Phase 13, run B |
+|---|---|---|---|
+| Cases passed | 0/3 | 0/3 | 0/3 |
+| Turns passed | 1/4 | 0/4 | 0/4 |
+| Checks passed | 45/62 | 45/62 | 41/62 |
+| LLM calls (per turn) | 88 (22.0) | 125 (31.2) | 90 (22.5) |
+| Max tool-schema tokens | 1,999 | 1,999 | 1,999 |
+| Prompt / completion tokens | 591,266 / 60,990 | 901,347 / 130,169 | 598,807 / 47,645 |
+| Wall-clock | 409 s | 892 s | 369 s |
+| Turns ending with >1 solid | 3/4 | 3/4 | 2/4 |
+| `modify_freecad_parameter(Placement)` calls | 9 | 0 | 0 |
+| Pocket calls on a Part box | 6 | 4 | 0 |
+
+The targeted behaviour changed. The placement loop is gone. In run B, re-spacing took 2 LLM calls with one successful `update_cad_parameters`, against 18. In run A, the pocket fail-fast sent the model to face features: 7 successful, against 0. The pass rate did not move, because the failures moved downstream:
+
+- **Coordinate conventions.** Run B placed the hole cylinders at x = ±40, y = 0, as if the plate were centred on the origin. A box is placed by its corner, so one cylinder missed the plate and the other notched its edge. The cut succeeded and removed 200 mm³; turn 2's correct one-call edit then moved holes that never existed.
+- **Abandoned attempts.** Twice the model gave up on a part and built it again correctly (run B's second plate had all four holes), but Dana has no tool to delete the first attempt. The loose-solid guard asks for a cut or fuse it cannot give.
+- **Plan and name bookkeeping.** The model inserted tasks and was then refused a valid hole cut as "out of order", or kept naming a consumed object after the error named its successor.
+
+With one run per case, these results are noisy. The variance between the two reruns (31 against 22.5 calls per turn) is as large as any before/after difference.
 
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its baseline is one free model on three cases, run once; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its results so far are one free model on three cases, three runs in all; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
