@@ -533,13 +533,6 @@ def _tool_load_specific_tool(args: dict[str, Any], _engine: Any, _cp: Any) -> di
                 "granular tools currently available in your schema to complete the task manually."
             ),
         }
-    # A task with declared tools offers and dispatches only those (plus the
-    # core set), so "it's available now" would be false: a live run loaded
-    # create_freecad_sketch for a pocket-only task three times, its calls
-    # bounced each time, and the loop gave up with the hole never cut.
-    blocked = None if tool_id in _CORE_TOOL_IDS else _fsm_out_of_order_check(tool_id)
-    if blocked is not None:
-        return {"ok": False, "error": f"'{tool_id}' can't be loaded during this task. {blocked}"}
     return {
         "ok": True,
         "tool_id": tool_id,
@@ -702,8 +695,8 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
     # genuinely NEEDS add_parts_to_assembly to have already run in that
     # same task first (this exact run needed it), but add_parts_to_assembly
     # is NOT in _FREECAD_ESSENTIAL_TOOL_IDS — so giving that task a FIXED
-    # define_kinematic_joint-only signature would hard-block
-    # add_parts_to_assembly via _fsm_out_of_order_check with NO recovery:
+    # define_kinematic_joint-only signature used to hard-block
+    # add_parts_to_assembly via the (pre-Phase-14) out-of-order check with NO recovery:
     # even the Wrong-Tool Escape Hatch (_register_task_escape_hatch_failure)
     # only unlocks _FREECAD_ESSENTIAL_TOOL_IDS, which add_parts_to_assembly
     # isn't in either. Confirmed live (headless replay): this alone turns
@@ -1007,8 +1000,8 @@ def _tool_create_plan(args: dict[str, Any], _engine: Any, _cp: Any) -> dict[str,
         # perfectly mirrors what the Planner declared (already existence-
         # validated above) with NO further narrowing — `dispatch_tool_call`'s
         # out-of-order check and task-advancement tracking are correspondingly
-        # broadened (see `_fsm_out_of_order_check`'s own module-level
-        # comment) to enforce and track EVERY declared tool_id, not only
+        # broadened (plan order is advisory since Phase 14; see the note
+        # above `_position_before_measurement_check`) to enforce and track EVERY declared tool_id, not only
         # ones in `_RESTRICTED_GEOMETRY_TOOLS`.
         task_objs = [
             {
@@ -3386,10 +3379,8 @@ def _pending_task_count(session_id: str | None = None) -> int:
 # Validation, above) rather than an embedding guess, so "this tool isn't in
 # the active task's own declared set" is a reliable signal of running ahead
 # of the plan, not of an under-specified task.
-# `_fsm_out_of_order_check` below is that hard block, restored — called
-# from `dispatch_tool_call` BEFORE the handler ever runs (see its own call
-# site) so a mismatched tool never reaches FreeCAD (or any other plugin) at
-# all, not just never auto-advances the plan.
+# `_fsm_out_of_order_check` was that hard block, restored; Phase 14 removed
+# it again (the note below says why).
 #
 # Universal FSM Enforcement (closes a SECOND hole the geometry-only scope
 # left open): this check, its tracking counterpart `_advance_fsm_on_dispatch`,
@@ -3410,95 +3401,15 @@ def _pending_task_count(session_id: str | None = None) -> int:
 # belongs to.
 
 
-def _fsm_out_of_order_check(tool_id: str, session_id: str | None = None) -> str | None:
-    """Hard-blocks a dispatch (any tool_id outside `_CORE_TOOL_IDS` — see
-    the Universal FSM Enforcement comment above) that doesn't belong to the
-    CURRENTLY ACTIVE task's own declared ``expected_tool_ids`` — returns a
-    human-readable rejection reason for ``dispatch_tool_call`` to surface as
-    an ordinary digested tool failure, or ``None`` if the dispatch may
-    proceed to the handler.
-
-    Deliberately still permissive for the two cases that are NOT "running
-    ahead of the plan":
-
-    - No active plan, or the FSM isn't in "executing" — nothing declared to
-      check against yet (planning/done), or momentarily "validating" (see
-      ``_advance_fsm_on_dispatch``'s own docstring on why that state is
-      resolved within the SAME dispatch that entered it for a tool-mapped
-      task — a later dispatch is never actually observed mid-"validating"
-      for that case).
-    - The active task's own ``expected_tool_ids`` came back EMPTY (a
-      genuinely tool-less task, or one the Planner declared with no fixed
-      tool signature) — there is nothing to enforce, so any non-core tool
-      is let through exactly as before, parked in "validating" by
-      ``_advance_fsm_on_dispatch`` once it succeeds.
-
-    Everything else — a tool that belongs to neither "no fixed signature"
-    nor the active task's own declared set (e.g. a later task's tool,
-    dispatched early, or an undeclared tool used to route around a
-    declared one) — is refused outright.
-    """
-    sid = session_id if session_id is not None else get_session_id()
-    entry = _PLAN_STATE_REGISTRY.get(sid)
-    if not entry or not entry.get("has_plan") or entry.get("fsm_state") != "executing":
-        return None
-    active = _active_task(sid)
-    if active is None:
-        return None
-    expected = active.get("expected_tool_ids") or frozenset()
-    if not expected or tool_id in expected:
-        return None
-    # Wrong-Tool Escape Hatch (see _advance_fsm_on_dispatch's own comment):
-    # once THIS task's own declared tool has failed
-    # _TASK_TOOL_ESCAPE_HATCH_THRESHOLD times in a row, next_react_turn
-    # widens the SCHEMA it offers to the full essential CAD set — this gate
-    # must recognize that same widened set too, or a model that finally
-    # gets to see e.g. perform_freecad_boolean in its tools= payload would
-    # still get hard-blocked the instant it actually tried to call it,
-    # reopening the exact dead end the escape hatch exists to close.
-    if active.get("tool_escape_hatch") and tool_id in _FREECAD_ESSENTIAL_TOOL_IDS:
-        return None
-    telemetry.log_error(
-        stage="fsm_out_of_order_blocked",
-        tool_id=tool_id,
-        active_task_id=active["id"],
-        expected_tool_ids=sorted(expected),
-    )
-    # Kept short and to the point deliberately: digest_error's fallback path
-    # (this reason is never a recognized kernel-error signature) truncates
-    # ``reason``/``raw_error`` at _RAW_ERROR_MAX_CHARS (400) — the original,
-    # more verbose wording silently cut off well before reaching this last
-    # sentence, so the one new actionable option (insert_before_task_id)
-    # never actually reached the model. Every clause below earns its place.
-    owner = next(
-        (
-            t
-            for t in (entry.get("tasks") or [])
-            if t.get("id") != active["id"]
-            and t.get("status") != "done"
-            and tool_id in (t.get("expected_tool_ids") or frozenset())
-        ),
-        None,
-    )
-    if owner is not None:
-        # The tool is a LATER step of the plan, not a missing prerequisite:
-        # name that step, so the model knows it is running ahead rather than
-        # guessing whether to insert a new task.
-        description = str(owner.get("description") or "").strip()
-        if len(description) > 60:
-            description = description[:57] + "..."
-        return (
-            f"Execution blocked: '{tool_id}' belongs to task {owner['id']} ('{description}'). "
-            f"Complete your current task {active['id']} first: call {sorted(expected)}, or "
-            f"mark_task_completed to advance. No out-of-order execution."
-        )
-    return (
-        f"Execution blocked: '{tool_id}' isn't task {active['id']}'s declared tool "
-        f"({sorted(expected)}). Call its own tool, or mark_task_completed to advance. If "
-        f"'{tool_id}' is instead a missing PREREQUISITE for task {active['id']}, call "
-        f"insert_task(insert_before_task_id={active['id']}, ...) — it activates immediately, "
-        f"task {active['id']} is queued right after it. No out-of-order execution."
-    )
+# Phase 14: plan order is advisory. The hard block above (restored to stop a
+# model rubber-stamping its plan at the end) also refused VALID geometry:
+# after a live model's own insert_task calls, a correct hole cut was refused
+# as "out of order" until the repeat guard ended the turn. A call now always
+# reaches its handler as far as the plan is concerned. _advance_fsm_on_dispatch
+# records it on the task that declared it (completed when the plan reaches
+# it) and tells the model which task is still waiting. Real dependencies keep
+# their hard gates: unknown or superseded objects, measuring before
+# positioning, collision checks before export.
 
 
 # Position-Before-Measurement Gate (Rule 14 Hard Enforcement) — confirmed live
@@ -3513,8 +3424,8 @@ def _fsm_out_of_order_check(tool_id: str, session_id: str | None = None) -> str 
 # of the chassis. A prompt rule a model can silently ignore isn't a
 # constraint; this makes the measurement step structurally unskippable for
 # position_assembly_part specifically — the raw-XYZ-guessing tool Rules
-# 13/14 exist to guard — the same way _fsm_out_of_order_check makes task
-# ordering unskippable rather than merely requested.
+# 13/14 exist to guard. Unlike plan order (advisory since Phase 14), this is a
+# real dependency: a position needs a measured reference.
 _MEASUREMENT_TOOL_IDS = frozenset({"get_freecad_bounding_box", "inspect_spatial_properties"})
 _POSITION_TOOLS_REQUIRING_PRIOR_MEASUREMENT = frozenset({"position_assembly_part"})
 # Session-scoped, NOT plan-scoped (deliberately not reset on create_plan/
@@ -3759,15 +3670,14 @@ def _advance_fsm_on_dispatch(tool_id: str, ok: bool, session_id: str | None = No
     ``mark_task_completed`` call after the work it was actually for. Called
     from ``dispatch_tool_call``'s own success/failure branch for every
     dispatch OUTSIDE ``_CORE_TOOL_IDS`` (Universal FSM Enforcement — see the
-    module-level comment above ``_fsm_out_of_order_check``) that actually
+    module-level comment above ``_position_before_measurement_check``) that actually
     REACHED the handler; a no-op (returns ``None``) whenever this dispatch
     has nothing to do with FSM advancement at all — no plan, wrong phase, or
-    a task with no fixed ``expected_tool_ids`` to match against. A tool that
-    belongs to neither the active task's own declared set nor an empty
-    ("no fixed signature") one never reaches here at all anymore —
-    ``_fsm_out_of_order_check`` (see the module-level comment above it)
-    refuses it BEFORE the handler runs, so this function only ever sees a
-    tool_id that was either an exact match or unconstrained.
+    a task with no fixed ``expected_tool_ids`` to match against. Since Phase
+    14 plan order is advisory, so a tool the active task did not declare
+    does reach here: it is credited to the first open task that declared it
+    (completed when the plan reaches that task), and the returned note says
+    which task is still waiting.
 
     Mirrors the update onto task_board's own GLOBAL plan too
     (``_tb_mark_task_completed``) — the SAME dual-write
@@ -3839,15 +3749,28 @@ def _advance_fsm_on_dispatch(tool_id: str, ok: bool, session_id: str | None = No
         #    only safe move is to credit NONE.
         this_task_expected = active.get("expected_tool_ids") or frozenset()
         if tool_id not in this_task_expected:
-            pending_candidates = [
-                other
-                for other in tasks
-                if other is not active
-                and other.get("status") == "pending"
-                and tool_id in (other.get("expected_tool_ids") or ())
-            ]
-            if len(pending_candidates) == 1:
-                pending_candidates[0].setdefault("executed_tools", set()).add(tool_id)
+            # Ahead of the plan (advisory since Phase 14): credit the first
+            # pending task that declared this tool and still lacks it, so a
+            # plan with four "cut hole N" tasks credits them in order.
+            owner = next(
+                (
+                    other
+                    for other in tasks
+                    if other is not active
+                    and other.get("status") == "pending"
+                    and tool_id in (other.get("expected_tool_ids") or ())
+                    and tool_id not in (other.get("executed_tools") or set())
+                ),
+                None,
+            )
+            if owner is not None:
+                owner.setdefault("executed_tools", set()).add(tool_id)
+                ahead_note = (
+                    f"[Plan] '{tool_id}' done ahead of the plan: recorded for task {owner['id']}, which completes "
+                    f"when the plan reaches it. Task {active['id']} is still active"
+                )
+            else:
+                ahead_note = f"[Plan] '{tool_id}' isn't a declared tool of any open task. Task {active['id']} is still active"
     expected = active.get("expected_tool_ids") or frozenset()
     if not expected:
         if not ok:
@@ -3859,7 +3782,12 @@ def _advance_fsm_on_dispatch(tool_id: str, ok: bool, session_id: str | None = No
             f"mark_task_completed(task_id={active['id']}) once you've confirmed it's done."
         )
     if tool_id not in expected:
-        return None
+        if not ok:
+            return None
+        return (
+            f"{ahead_note}: call {sorted(expected)}, or mark_task_completed(task_id={active['id']}) "
+            "if it is already done."
+        )
     # "expected_tool_dispatched" -> validating, resolved immediately below —
     # see this block's own module-level docstring on why VALIDATING is
     # deliberately momentary for a tool-mapped task: ok/failure is already
@@ -3905,7 +3833,7 @@ def _advance_fsm_on_dispatch(tool_id: str, ok: bool, session_id: str | None = No
         remaining = sorted(expected - (active.get("executed_tools") or set()))
         # Back to "executing" (not left at the "validating" the transition
         # a few lines up just set) — this task is NOT done, so
-        # _fsm_out_of_order_check must keep enforcing its declared set for
+        # the plan must keep tracking its declared set for
         # whatever comes next, same as before this dispatch ever happened.
         # Leaving it at "validating" here would silently disable that
         # check for the rest of this still-incomplete multi-tool task —
@@ -7393,7 +7321,7 @@ intentionally embed or overlap the geometries slightly (e.g., offset by \
 # reads as an unconditional PROTOCOL, not one more rule among thirteen.
 #
 # DETERMINISTIC TASK VERIFICATION / ZERO-TRUST ORCHESTRATION (below) close
-# the gap the code-enforced FSM (dispatch_tool_call/_fsm_out_of_order_check/
+# the gap the code-enforced FSM (dispatch_tool_call/_advance_fsm_on_dispatch/
 # _tool_mark_task_completed) cannot close by itself: the backend can verify
 # WHICH tool ran and that it returned `"ok": true`, but it cannot judge
 # whether the geometry that tool produced actually matches the user's
@@ -7719,17 +7647,11 @@ def _build_executor_prompt(
     being tempted to look ahead and execute it early — the literal
     completionist-reflex bug this whole FSM exists to prevent.
 
-    Explicitly warns about the restored out-of-order hard block
-    (``_fsm_out_of_order_check``, called from ``dispatch_tool_call`` before
-    any handler runs, Universal FSM Enforcement): ANY tool outside
-    ``_CORE_TOOL_IDS`` that ISN'T one of this task's own
-    ``expected_tool_ids`` (declared by the Planner itself at ``create_plan``
-    time, see ``_tool_create_plan`` — never just a geometry tool) is now
-    REFUSED outright, not silently skipped past — the model must not assume
-    it can "get ahead" and run a later task's tool early, OR route around a
-    declared tool by reaching for an undeclared one instead. A task with NO
-    fixed tool signature at all (e.g. a visual-only inspection) is
-    unaffected by the block, but still requires an explicit
+    Says what happens to a tool the active task did not declare: since Phase
+    14 plan order is advisory, so it runs; a later task's tool is credited
+    to that task, an undeclared one is noted, and the active task advances
+    only on its own declared tools or ``mark_task_completed``. A task with
+    NO fixed tool signature still requires an explicit
     ``mark_task_completed`` since there's nothing to auto-advance on.
 
     ``session_id`` (Truncation Recovery Nudge): consumes THIS session's
@@ -7766,13 +7688,11 @@ def _build_executor_prompt(
         "Execute ONLY the tool(s) needed for THIS task. The backend automatically "
         "advances the plan the instant you successfully call one of this task's own "
         "expected tools — you do NOT need to (and normally should not) call "
-        "`mark_task_completed` yourself in that case. If this task has a fixed tool "
-        "signature, calling any OTHER tool (one that belongs to a LATER task, or any "
-        "undeclared tool you reach for instead of the one you committed to) is BLOCKED "
-        "outright — you cannot get ahead of the plan, and you cannot substitute an "
-        "undeclared tool for a declared one. You must either call this task's own "
-        "declared tool(s) exactly, or call `mark_task_completed` first if you believe "
-        "this task is already done. Only a task with NO fixed tool signature at all "
+        "`mark_task_completed` yourself in that case. Another tool still runs: one a "
+        "LATER task declared is credited to that task (it completes when the plan "
+        "reaches it), and an undeclared one is noted, but THIS task only advances on "
+        "its own declared tool(s) or `mark_task_completed` if it is already done. "
+        "Only a task with NO fixed tool signature at all "
         "(e.g. a visual-only inspection/adjustment) lets any tool through without "
         "auto-advancing — for that case, you MUST call `mark_task_completed` yourself "
         "once you've confirmed it's genuinely done, or the plan will stall here even "
@@ -9175,16 +9095,15 @@ async def next_react_turn(
                 # failing (see _advance_fsm_on_dispatch), so the essential
                 # CAD set is offered as well -- ranked and capped, not the
                 # 39-tool, ~7.9k-token allow-list it used to be.
-                # _fsm_out_of_order_check still enforces the same widened set
-                # at dispatch time.
+                # (Plan order is advisory at dispatch time since Phase 14.)
                 capped_tools = (
                     _PLAN_CORE_TOOL_IDS | task_tool_ids | edit_tools,
                     _FREECAD_ESSENTIAL_TOOL_IDS | other_core,
                 )
             elif task_tool_ids:
                 # EXECUTING, tool-mapped task: a hard allow-list, not just a
-                # narrowing bias -- a model that gets an out-of-order
-                # rejection from _fsm_out_of_order_check otherwise still saw
+                # narrowing bias -- a model that got an out-of-order
+                # rejection (before Phase 14) otherwise still saw
                 # every OTHER geometry tool's schema and kept brute-forcing
                 # siblings instead of retrying correctly. Of the core tools
                 # only discovery and plan management: a plan step needs no
@@ -9920,8 +9839,8 @@ def dispatch_tool_call(
     Universal FSM Enforcement): a tool outside ``_CORE_TOOL_IDS`` that
     doesn't belong to the CURRENT active task's own ``expected_tool_ids`` is
     refused BEFORE the handler lookup even happens — see
-    ``_fsm_out_of_order_check`` and the module-level comment right above it
-    for why this hard block was removed, then restored once
+    the module-level note above ``_position_before_measurement_check`` for
+    why the plan-order hard block was removed, then restored, then made advisory (Phase 14) once
     ``expected_tool_ids`` became existence-validated at ``create_plan`` time
     (Fix #1) rather than an embedding guess, and why its scope then had to
     widen past ``_RESTRICTED_GEOMETRY_TOOLS`` alone (a Planner-declared
@@ -10010,18 +9929,11 @@ def dispatch_tool_call(
     # _CORE_TOOL_IDS (create_plan, mark_task_completed, load_capability,
     # ...) — not just _RESTRICTED_GEOMETRY_TOOLS. A Planner-declared
     # non-geometry tool (execute_freecad_script, search_web, ...) must be
-    # enforced exactly like a geometry one; see _fsm_out_of_order_check's
-    # own module-level comment for the exploit this closes.
+    # tracked exactly like a geometry one (advisory since Phase 14).
     if call.tool_id not in _CORE_TOOL_IDS:
-        out_of_order_reason = _fsm_out_of_order_check(call.tool_id)
-        if out_of_order_reason is not None:
-            return ToolResult(
-                call.tool_id,
-                False,
-                {"ok": False, **digest_error(call.tool_id, out_of_order_reason)},
-                out_of_order_reason,
-                0,
-            )
+        # Plan order is advisory (Phase 14; see the note above
+        # _position_before_measurement_check): _advance_fsm_on_dispatch
+        # records an ahead-of-plan call on its own task afterwards.
         # Position-Before-Measurement Gate — see _position_before_measurement_
         # check's own module-level comment (Rule 14 Hard Enforcement).
         measurement_reason = _position_before_measurement_check(call.tool_id)
@@ -10045,9 +9957,8 @@ def dispatch_tool_call(
                 0,
             )
         # Fail-Safe Plan Gate — see _PLAN_GATE_REGISTRY's own module-level
-        # comment: catches the specific case _fsm_out_of_order_check can't
-        # (a "no fixed tool signature" task, where its own executing-only
-        # guard goes inert after the first successful dispatch).
+        # comment: catches a "no fixed tool signature" task the plan's own
+        # tracking can't (it parks in validating after the first success).
         plan_gate_reason = _plan_gate_check(call.tool_id)
         if plan_gate_reason is not None:
             return ToolResult(

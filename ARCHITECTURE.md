@@ -45,10 +45,14 @@ This file is also what the agent's `read_system_architecture` tool returns
 
 Per session: `planning → executing ⇄ validating → done`
 (`_FSM_TABLE`). Geometry tools are gated until `create_plan` succeeds; each
-task tracks the tools it expected and the tools that actually ran, and
-`mark_task_completed` is refused until they match. A runaway streak of
-introspection calls is blocked. These gates keep small and free models on
-rails.
+task tracks the tools it expected and the tools that actually ran; a task
+advances when its own tools succeed, and `mark_task_completed` on one whose
+tools never ran succeeds with a warning. Plan order is advisory: a tool a
+later task declared runs and is credited to that task (completed when the
+plan reaches it); an undeclared tool runs with a note. Real dependencies
+still block: an unknown or superseded object, positioning before measuring,
+exporting before the collision check. A runaway streak of introspection
+calls is blocked. These gates keep small and free models on rails.
 
 ### Tool budget
 
@@ -66,12 +70,14 @@ first sentence only). In a CAD session every FSM phase is bounded:
   (the escape hatch also keeps the task's own tools), then the phase's
   candidates (the loaded domain ranked by the hash retriever; the checks,
   screenshots and exports; the essential CAD set; the read-only checks),
-  tools this turn already used first, until the budget is spent.
+  tools this turn already used first, until `_TOOL_FILL_TARGET` (1,850).
+  What a phase must keep may still use the full 2,000.
 
 The offline evals (`tests/evals/`) measure every turn: planning 1,521
 tokens (1,637 once a session has geometry and `update_cad_parameters` is
-offered), executing up to 1,997 (756-1,312 with declared tools),
-validating and plan done at most 2,000. A plan-done turn used to offer the whole
+offered), executing up to 1,850, validating up to 1,825, plan done up to
+1,795. Filling to the budget itself used to put every capped turn at
+1,990-1,999. A plan-done turn used to offer the whole
 `freecad_full` domain (10,336 tokens, more than a local model's
 8,192-token context), and executing carried the whole core set (2,586).
 The evals fail on any turn over 2,000, and

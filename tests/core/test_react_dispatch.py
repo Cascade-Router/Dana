@@ -2268,10 +2268,9 @@ def test_load_specific_tool_unlocks_a_known_tool_id() -> None:
     assert result["unlocked_tools"] == ["read_webpage"]
 
 
-def test_load_specific_tool_refuses_a_tool_the_active_task_would_block() -> None:
-    """A pocket-only task can't call create_freecad_sketch, so loading it
-    must not report "it's available now"; it names insert_task instead. A
-    tool the task declares, or a core tool, still loads."""
+def test_load_specific_tool_loads_a_tool_outside_the_active_task() -> None:
+    """Plan order is advisory since Phase 14: a tool the active task did not
+    declare loads (and runs) like any other; the plan notes it afterwards."""
     sid = "load-during-task"
     set_session_id(sid)
     rd._PLAN_STATE_REGISTRY[sid] = {
@@ -2279,10 +2278,8 @@ def test_load_specific_tool_refuses_a_tool_the_active_task_would_block() -> None
         "tasks": [{"id": 2, "description": "Cut the hole", "status": "active",
                    "expected_tool_ids": frozenset({"create_freecad_pocket"})}],
     }
-    blocked = rd._tool_load_specific_tool({"tool_id": "create_freecad_sketch"}, None, None)
-    assert blocked["ok"] is False and "insert_task(insert_before_task_id=2" in blocked["error"]
-    assert rd._tool_load_specific_tool({"tool_id": "create_freecad_pocket"}, None, None)["ok"] is True
-    assert rd._tool_load_specific_tool({"tool_id": "update_core_memory"}, None, None)["ok"] is True
+    for tool_id in ("create_freecad_sketch", "create_freecad_pocket", "update_core_memory"):
+        assert rd._tool_load_specific_tool({"tool_id": tool_id}, None, None)["ok"] is True, tool_id
 
 
 def test_load_specific_tool_rejects_an_unknown_tool_id() -> None:
@@ -2931,43 +2928,38 @@ def test_dispatch_does_not_advance_on_failed_expected_tool(monkeypatch: pytest.M
     assert tasks_by_id[1]["status"] == "active"  # unchanged -- the model retries the SAME task
 
 
-def test_dispatch_hard_blocks_tool_belonging_to_a_different_pending_task() -> None:
-    """Hard-Blocking Policy, case 2: `perform_freecad_boolean` is task 2's
-    own expected tool, not task 1's (the active one) -- positive evidence
-    of skipping ahead, so this must be refused with an actionable reason."""
+def test_a_later_task_s_tool_runs_and_is_credited_to_that_task() -> None:
+    """Phase 14: running ahead of the plan is not refused. The call reaches
+    the engine, is credited to the task that declared it, and that task
+    completes when the plan reaches it."""
     from dana.platform.mock import MockControlPlane, MockFreeCADEngine
 
-    sid = "fsm-hard-block-out-of-order"
-    _seed_two_task_plan(sid, frozenset({"create_freecad_box"}), frozenset({"perform_freecad_boolean"}))
+    sid = "fsm-ahead-of-plan"
+    _seed_two_task_plan(sid, frozenset({"create_freecad_box"}), frozenset({"create_freecad_cylinder"}))
     engine = MockFreeCADEngine()
     control_plane = MockControlPlane()
 
-    result = rd.dispatch_tool_call(
-        ToolCall(tool_id="perform_freecad_boolean", arguments={"operation": "cut", "base_object": "A", "tool_object": "B"}),
+    ahead = rd.dispatch_tool_call(
+        ToolCall(tool_id="create_freecad_cylinder", arguments={"name": "EarlyPin", "radius": 2, "height": 5}),
         engine,
         control_plane,
     )
-    assert result.ok is False
-    # Names the task that owns the tool, and how to finish the current one.
-    assert result.message.startswith(
-        "Execution blocked: 'perform_freecad_boolean' belongs to task 2 ('task two'). "
-        "Complete your current task 1 first: call ['create_freecad_box'], or mark_task_completed to advance."
-    ), result.message
-    assert len(result.message) <= 400  # digest_error truncates reasons beyond this
-    # Never reached the engine -- the active task's own status is untouched.
+    assert ahead.ok is True, ahead.payload
+    assert "EarlyPin" in rd._object_registry()
+    assert ("'create_freecad_cylinder' done ahead of the plan: recorded for task 2, which completes when the plan "
+            "reaches it. Task 1 is still active: call ['create_freecad_box']") in ahead.payload["message"]
     entry = rd._PLAN_STATE_REGISTRY[sid]
     tasks_by_id = {t["id"]: t for t in entry["tasks"]}
-    assert tasks_by_id[1]["status"] == "active"
-    assert tasks_by_id[2]["status"] == "pending"
+    assert tasks_by_id[1]["status"] == "active" and tasks_by_id[2]["status"] == "pending"
+
+    # Task 1's own tool: task 1 completes, task 2 is already satisfied and follows.
+    rd.dispatch_tool_call(ToolCall(tool_id="create_freecad_box", arguments={"name": "Base"}), engine, control_plane)
+    assert all(t["status"] == "completed" for t in entry["tasks"])
 
 
-def test_dispatch_blocks_a_tool_no_task_declared() -> None:
-    """Hard-Blocking Policy, case 3: a tool that belongs to NO task in the
-    plan used to be let through. Universal FSM Enforcement now refuses it
-    while the active task declares a tool (letting it through let the model
-    skip its own declared tool); the stall that permissiveness guarded
-    against is handled by the escape routes the message offers instead:
-    insert_task for a missing prerequisite, mark_task_completed to move on."""
+def test_an_undeclared_tool_runs_with_a_note() -> None:
+    """Phase 14: a tool no task declared is plan drift, not a geometric
+    error. It runs; the plan stays on its active task and says so."""
     from dana.platform.mock import MockControlPlane, MockFreeCADEngine
 
     sid = "fsm-allow-unmapped-tool"
@@ -2980,14 +2972,56 @@ def test_dispatch_blocks_a_tool_no_task_declared() -> None:
         engine,
         control_plane,
     )
-    assert result.ok is False
-    message = result.message.lower()
-    assert "isn't task 1's declared tool" in message
-    assert "insert_task" in message and "mark_task_completed" in message
-    assert "UnmappedCylinder" not in rd._object_registry()  # never reached the engine
+    assert result.ok is True, result.payload
+    assert "UnmappedCylinder" in rd._object_registry()
+    assert "isn't a declared tool of any open task. Task 1 is still active" in result.payload["message"]
+    assert "mark_task_completed(task_id=1)" in result.payload["message"]
     entry = rd._PLAN_STATE_REGISTRY[sid]
     tasks_by_id = {t["id"]: t for t in entry["tasks"]}
     assert tasks_by_id[1]["status"] == "active"
+
+
+def test_a_reordered_plan_no_longer_refuses_the_next_hole() -> None:
+    """Phase 13's live t1 deadlock: after the model's own insert_task calls,
+    task 4 was active and a correct hole cut (declared by a later task) was
+    refused as "out of order" three times until the repeat guard ended the
+    turn. Now every hole cut runs and the plan drains."""
+    from dana.platform.mock import MockControlPlane, MockFreeCADEngine
+
+    sid = "fsm-reordered-plan-holes"
+    set_session_id(sid)
+    engine, control_plane = MockFreeCADEngine(), MockControlPlane()
+    face = "create_freecad_feature_on_face"
+    plan = rd.dispatch_tool_call(ToolCall(tool_id="create_plan", arguments={
+        "objective": "A 100 x 60 x 5 mm plate with two 5 mm holes",
+        "tasks": [{"description": "Create the plate", "expected_tools": ["create_freecad_box"]},
+                  {"description": "Cut hole 1", "expected_tools": [face]},
+                  {"description": "Cut hole 2", "expected_tools": [face]}],
+    }), engine, control_plane)
+    assert plan.ok, plan.payload
+    assert rd.dispatch_tool_call(ToolCall(tool_id="create_freecad_box", arguments={
+        "name": "Plate", "length": 100, "width": 60, "height": 5}), engine, control_plane).ok
+    # The model inserts a sketch task before hole 1, then cuts the holes anyway.
+    inserted = rd.dispatch_tool_call(ToolCall(tool_id="insert_task", arguments={
+        "description": "Sketch the hole circles", "expected_tools": ["create_freecad_sketch"],
+        "insert_before_task_id": 2}), engine, control_plane)
+    assert inserted.ok, inserted.payload
+    hole_args = {"face": "top", "shape": "circle", "v": -22, "extent": 5, "operation": "cut", "radius": 2.5}
+    first = rd.dispatch_tool_call(ToolCall(tool_id=face, arguments={
+        **hole_args, "object_name": "Plate", "u": -42, "name": "Hole1"}), engine, control_plane)
+    assert first.ok, first.payload  # was: "Execution blocked: ... belongs to task 2"
+    second = rd.dispatch_tool_call(ToolCall(tool_id=face, arguments={
+        **hole_args, "object_name": "Hole1", "u": 42, "name": "Hole2"}), engine, control_plane)
+    assert second.ok, second.payload
+    entry = rd._PLAN_STATE_REGISTRY[sid]
+    by_description = {t["description"]: t for t in entry["tasks"]}
+    assert face in by_description["Cut hole 1"]["executed_tools"] and face in by_description["Cut hole 2"]["executed_tools"]
+    # Closing the inserted task lets the plan drain: both hole tasks were already done.
+    inserted_id = inserted.payload["inserted_task_id"]
+    closed = rd.dispatch_tool_call(ToolCall(tool_id="mark_task_completed", arguments={
+        "task_id": inserted_id, "created_feature_names": ["Hole2"]}), engine, control_plane)
+    assert closed.ok, closed.payload
+    assert all(t["status"] == "completed" for t in entry["tasks"]), [(t["id"], t["status"]) for t in entry["tasks"]]
 
 
 def test_dispatch_parks_validating_for_task_with_no_expected_tools() -> None:
@@ -3131,13 +3165,14 @@ def test_insert_task_before_active_recovers_from_original_deadlock() -> None:
     assert tasks_by_id[2]["status"] == "pending"
     assert sum(1 for t in entry["tasks"] if t["status"] == "active") == 1
 
-    # A tool that ISN'T the new prerequisite task's own declared tool is
-    # still correctly refused -- the swap didn't just open the gate wide.
+    # Plan order is advisory since Phase 14, but a call missing a real
+    # dependency is still refused, and the plan does not move for it.
     still_blocked = rd.dispatch_tool_call(
         ToolCall(tool_id="define_kinematic_joint", arguments={}), engine, control_plane
     )
     assert still_blocked.ok is False
-    assert "insert_before_task_id" in json.dumps(still_blocked.payload)  # the recovery hint itself
+    assert "requires assembly_name" in json.dumps(still_blocked.payload)
+    assert rd._active_task(sid)["id"] == new_task_id
 
     # Satisfying the new prerequisite task auto-advances the FSM straight
     # back onto task 2 -- the plan resumes exactly where it left off.
