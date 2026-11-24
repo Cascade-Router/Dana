@@ -2482,6 +2482,59 @@ def _resolve_strict_target(tool_id: str, key: str, requested: str) -> str:
     return live_name
 
 
+def _consumer_of(dag: dict[str, Any], name: str) -> str | None:
+    found = [edge["target"] for edge in dag["edges"] if edge["source"] == name]
+    return found[-1] if found else None
+
+
+def _reject_lossy_references(tool_id: str, arguments: dict[str, Any]) -> None:
+    """Stale-target guard. A boolean's base that a later operation consumed
+    is redirected to its living leaf on purpose (a live run's slot cut named
+    the original plate and the redirect kept both holes). Three cases a
+    redirect would get wrong are refused instead, naming the current solid:
+
+    1. A new object reusing the name of a consumed one: references to that
+       name would redirect to the old consumer, leaving the new object loose
+       (a live run re-created 'hole_right' after cutting it).
+    2. A boolean tool object that was already consumed: its shape is already
+       in its consumer, and the redirect would cut or fuse that whole solid.
+    3. Base and tool (or two ``objects`` entries) resolving to one solid.
+    """
+    dag = get_topology_dag()
+    if not dag["edges"]:
+        return
+    name = arguments.get("name")
+    if isinstance(name, str) and name.strip() and _consumer_of(dag, name.strip()):
+        current = resolve_living_leaf(name.strip())
+        raise RuntimeError(
+            f"{tool_id}: the name '{name.strip()}' belongs to an object already used up by an earlier "
+            f"operation (its shape is now part of '{current}'). Give the new object a new name."
+        )
+    if tool_id != "perform_freecad_boolean":
+        return
+    tool = arguments.get("tool_object")
+    if isinstance(tool, str) and tool.strip() and _consumer_of(dag, tool.strip()):
+        current = resolve_living_leaf(tool.strip())
+        raise RuntimeError(
+            f"perform_freecad_boolean: tool_object '{tool.strip()}' resolves to '{current}', the current solid: "
+            f"an earlier boolean already combined it into '{current}', so its shape is already there. Create a "
+            f"new helper solid (new name) to {arguments.get('operation') or 'combine'} with '{current}'."
+        )
+    base = arguments.get("base_object")
+    names = [n.strip() for n in ([base, tool] if isinstance(base, str) and isinstance(tool, str) else [])]
+    raw_objects = arguments.get(_BOOLEAN_OBJECTS_ARG_KEY)
+    if isinstance(raw_objects, list):
+        names += [str(n).strip() for n in raw_objects if str(n).strip()]
+    resolved = [resolve_living_leaf(n) for n in names if n]
+    duplicates = sorted({r for r in resolved if resolved.count(r) > 1})
+    if duplicates:
+        raise RuntimeError(
+            f"perform_freecad_boolean: {names} all resolve to the current solid '{duplicates[0]}' (an earlier "
+            "boolean already combined them into it), so this would combine a solid with itself. Name "
+            f"'{duplicates[0]}' once and a different object as the other operand."
+        )
+
+
 def _apply_topology_redirects(
     tool_id: str, arguments: dict[str, Any]
 ) -> tuple[dict[str, Any], list[str], str | None]:
@@ -2498,6 +2551,7 @@ def _apply_topology_redirects(
     resolve_living_leaf at all — see ``_resolve_strict_target``, which
     raises instead of substituting.
     """
+    _reject_lossy_references(tool_id, arguments)
     keys = _TOPOLOGY_INPUT_ARG_KEYS.get(tool_id, ())
     # export_freecad_model and create_freecad_loft both have NO entry in
     # _TOPOLOGY_INPUT_ARG_KEYS at all (their own object references are

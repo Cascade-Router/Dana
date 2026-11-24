@@ -1078,6 +1078,39 @@ def _cad_state_block(session: dict[str, Any]) -> str:
     return text
 
 
+# Loose-solid guard: a turn may not end with several separate solids unless
+# separate bodies were asked for. Live runs ended with uncut countersink
+# cylinders sitting on a plate, a second plate padded from a sketch and stray
+# helper primitives, and the final reply never mentioned them.
+_MULTI_BODY_REQUEST = re.compile(
+    r"\b(assembl\w*|separate (parts|bodies|pieces)|multi-?body|two parts|several parts|kit of parts)\b",
+    re.IGNORECASE,
+)
+_SEPARATE_BODIES_REPLY = re.compile(
+    r"\bseparate\b.{0,40}\b(solids?|bod(y|ies)|parts?|pieces?|objects?)\b", re.IGNORECASE
+)
+_MAX_LOOSE_SOLID_NUDGES = 2
+
+
+def _loose_solids_report(session: dict[str, Any]) -> list[dict[str, Any]]:
+    """The session's standing solids when there is more than one and the
+    user didn't ask for several bodies; otherwise empty."""
+    from dana.plugins.freecad.call_log import has_assembly, loose_solids
+
+    call_log = session.get("call_log")
+    records = call_log.records if call_log else []
+    if not records or has_assembly(records) or _MULTI_BODY_REQUEST.search(str(session.get("turn_user_text") or "")):
+        return []
+    solids = loose_solids(records)
+    return solids if len(solids) > 1 else []
+
+
+def _loose_solids_text(solids: list[dict[str, Any]]) -> str:
+    return "; ".join(
+        f"'{s['name']}' ({s['type']}, {_bbox_text(s['bounding_box']) or 'no box'})" for s in solids
+    )
+
+
 def _node_type_for(tool_id: str) -> str:
     if tool_id in ("execute_vision_analysis", "take_canvas_screenshot"):
         return "vision"
@@ -2635,6 +2668,38 @@ async def _run_react_loop(
             )
             return
 
+        loose = _loose_solids_report(session)
+        if loose and session.get("loose_solid_nudges", 0) and _SEPARATE_BODIES_REPLY.search(content):
+            loose = []  # told about them, the model says the bodies are meant to be separate
+        if loose and session.get("loose_solid_nudges", 0) < _MAX_LOOSE_SOLID_NUDGES:
+            # Loose-solid guard (see _MULTI_BODY_REQUEST): bounce back into
+            # the loop like the unacknowledged-failure rejection above, with
+            # every standing solid named. Bounded twice per user turn and by
+            # _MAX_REACT_ITERATIONS.
+            session["loose_solid_nudges"] = session.get("loose_solid_nudges", 0) + 1
+            await _dag_complete(websocket, node_id, "error", {"final": True, "rejected": "loose_solids"}, parse_ms)
+            telemetry.log_error(stage="loose_solids_rejected", solids=[s["name"] for s in loose], iteration=loop_count + 1)
+            messages.append({"role": "assistant", "content": content})
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"VALIDATION FAILED: the CAD session holds {len(loose)} separate solids, but one part was asked for: "
+                        f"{_loose_solids_text(loose)}. Finish it: cut each helper (hole, slot, countersink "
+                        "cylinder) out of the main solid with perform_freecad_boolean operation='cut', or fuse "
+                        "pieces that belong to the part with operation='union'. Use the current names above. "
+                        "If the user really wants separate bodies, say so in your reply."
+                    ),
+                }
+            )
+            await _run_react_loop(websocket, session, messages, loop_count + 1, last_failure=None, last_call=last_call)
+            return
+        if loose:
+            content = (
+                f"{content}\n\nNote: the CAD session still holds {len(loose)} separate solids, not one part: "
+                f"{_loose_solids_text(loose)}."
+            )
+
         await _dag_complete(websocket, node_id, "success", {"final": True}, parse_ms)
         messages.append({"role": "assistant", "content": content})
         await _close_unfinished_plan(websocket, session, content)
@@ -3031,6 +3096,10 @@ async def _process_user_text(
     # iteration within it (see the "turn_counter" session field's own
     # comment above).
     session["turn_counter"] = session.get("turn_counter", 0) + 1
+    # The loose-solid guard reads this turn's request and nudges at most
+    # _MAX_LOOSE_SOLID_NUDGES times per turn.
+    session["turn_user_text"] = user_text
+    session["loose_solid_nudges"] = 0
 
     # Pre-Seed Domain Capabilities (see _looks_cad_related above) — before
     # _effective_capabilities is read for this turn's system prompt/tool

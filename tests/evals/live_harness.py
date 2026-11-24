@@ -49,6 +49,8 @@ from typing import Any
 
 from eval_harness import Check, Run, Scenario, Step
 
+from dana.plugins.freecad.call_log import final_solids
+
 # --- case schema ----------------------------------------------------------------------
 
 Vec3 = tuple[float, float, float]
@@ -159,63 +161,8 @@ def around(nominal: float, below_pct: float, above_pct: float | None = None) -> 
 
 
 # --- which solids the session ended with ---------------------------------------------
-
-# Calls that turn their input object(s) into a new one: FreeCAD hides a
-# boolean's operands and a fillet's base; the inputs are no longer parts.
-CONSUMING_ARGS: dict[str, tuple[str, ...]] = {
-    "perform_freecad_boolean": ("base_object", "tool_object", "objects"),
-    "perform_freecad_edge_operation": ("target_object",),
-    "create_freecad_feature_on_face": ("object_name",),
-    "create_freecad_pad": ("sketch_name",),
-    "create_freecad_pocket": ("sketch_name",),
-}
-# PartDesign features: each new one is the Body's tip and replaces the last.
-BODY_TOOLS = frozenset({
-    "create_freecad_pad", "create_freecad_pocket", "create_freecad_polar_pattern",
-    "create_freecad_linear_pattern", "create_freecad_sweep", "create_freecad_loft",
-})
-# Calls whose result names something that is not a solid part.
-NON_SOLID_TOOLS = frozenset({
-    "create_freecad_sketch", "apply_sketch_constraint", "create_freecad_assembly",
-    "add_parts_to_assembly", "position_assembly_part", "export_freecad_model",
-    "export_assembly_to_urdf", "generate_2d_blueprint", "query_topology",
-    "get_freecad_bounding_box", "check_printability", "generate_assembly_bom",
-})
-
-
-def _names_in(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, (list, tuple)):
-        return [v for v in value if isinstance(v, str)]
-    return []
-
-
-def final_solids(records: Iterable[Any]) -> dict[str, frozenset[int]]:
-    """``name -> lineage`` for every solid still standing after ``records``
-    (``CadCallRecord``s, in order). The lineage is the set of record
-    indices the solid was built from, so a feature check can ask whether a
-    fillet went into *this* part rather than into a discarded one."""
-    live: dict[str, frozenset[int]] = {}
-    body_tip: str | None = None
-    for index, rec in enumerate(records):
-        result = rec.result if isinstance(rec.result, dict) else {}
-        name = result.get("name")
-        if not rec.ok or not isinstance(name, str) or rec.tool_id in NON_SOLID_TOOLS:
-            continue
-        inputs = [
-            n for key in CONSUMING_ARGS.get(rec.tool_id, ())
-            for n in _names_in((rec.arguments or {}).get(key)) if n in live
-        ]
-        if rec.tool_id in BODY_TOOLS and body_tip in live:
-            inputs.append(body_tip)
-        lineage = {index, *live.get(name, ())}
-        for consumed in inputs:
-            lineage |= live.pop(consumed, frozenset())
-        live[name] = frozenset(lineage)
-        if rec.tool_id in BODY_TOOLS:
-            body_tip = name
-    return live
+# final_solids (dana/plugins/freecad/call_log.py) is the same function the
+# server's wrap-up guard uses, so the benchmark and Dana count solids alike.
 
 
 def lineage_records(records: list[Any], solids: dict[str, frozenset[int]]) -> list[Any]:

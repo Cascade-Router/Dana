@@ -819,7 +819,10 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         key="t1_primitive_topology",
         title="Single primitive + topology check",
-        prompt="Make a 30 x 20 x 10 mm block and an 8 mm radius, 25 mm tall rod, and confirm their dimensions.",
+        # "Two separate parts": since Phase 13 a turn that ends with several
+        # solids nobody asked for is sent back to fuse or cut them.
+        prompt=("Make two separate parts, a 30 x 20 x 10 mm block and an 8 mm radius, 25 mm tall rod, "
+                "and confirm their dimensions."),
         tasks=[
             {"description": "Create the block", "expected_tools": ["create_freecad_box"]},
             # No declared tools: executing it is a capped, retriever-ranked
