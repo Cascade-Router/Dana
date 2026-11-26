@@ -375,7 +375,7 @@ import json, Part
 shape = Part.Shape()
 shape.read({path!r})
 box = shape.BoundBox
-print("LIVECHECK " + json.dumps({{"valid": shape.isValid(), "solids": len(shape.Solids), "volume": shape.Volume,
+print("\\nLIVECHECK " + json.dumps({{"valid": shape.isValid(), "solids": len(shape.Solids), "volume": shape.Volume,
                                   "extents": sorted([box.XLength, box.YLength, box.ZLength])}}))
 """
 
@@ -389,10 +389,7 @@ def freecad_readback(step_path: Path, freecadcmd: str, timeout_s: float = 180.0)
             proc = subprocess.run([freecadcmd, str(script)], capture_output=True, text=True, timeout=timeout_s)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"error": f"{type(exc).__name__}: {exc}"}
-    for line in (proc.stdout or "").splitlines():
-        if line.startswith("LIVECHECK "):
-            return json.loads(line[len("LIVECHECK "):])
-    return {"error": f"no result (exit {proc.returncode}): {(proc.stderr or proc.stdout or '')[-300:]}"}
+    return parse_marked_result(proc.stdout or "", "LIVECHECK", proc.returncode, proc.stderr or "")
 
 
 def export_checks(engine: Any, paths: list[str], basename: str, volume: float, solids: int,
@@ -481,7 +478,7 @@ try:
     App.closeDocument(doc.Name)
 except Exception as exc:
     result["error"] = type(exc).__name__ + ": " + str(exc)
-print("LIVECHECK_BREP " + json.dumps(result))
+print("\nLIVECHECK_BREP " + json.dumps(result))
 """
 
 
@@ -498,10 +495,19 @@ def freecad_brep_measure(doc_path: Path, names: list[str], out_dir: Path, freeca
             proc = subprocess.run([freecadcmd, str(script)], capture_output=True, text=True, timeout=timeout_s)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"solids": {}, "error": f"{type(exc).__name__}: {exc}"}
-    for line in (proc.stdout or "").splitlines():
-        if line.startswith("LIVECHECK_BREP "):
-            return json.loads(line[len("LIVECHECK_BREP "):])
-    return {"solids": {}, "error": f"no result (exit {proc.returncode}): {(proc.stderr or proc.stdout or '')[-300:]}"}
+    return parse_marked_result(proc.stdout or "", "LIVECHECK_BREP", proc.returncode, proc.stderr or "",
+                               empty={"solids": {}})
+
+
+def parse_marked_result(stdout: str, marker: str, returncode: int = 0, stderr: str = "",
+                        empty: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The JSON after ``marker`` anywhere in FreeCADCmd's stdout. Its mesher
+    prints progress ("(79 %)") with no newline, so the marker can land
+    mid-line (Phase 15: three live runs lost their B-rep result that way)."""
+    found = re.findall(re.escape(marker) + r" (\{.*\})", stdout)
+    if found:
+        return json.loads(found[-1])
+    return {**(empty or {}), "error": f"no result (exit {returncode}): {(stderr or stdout or '')[-300:]}"}
 
 
 def _oblique(face: dict[str, Any]) -> bool:

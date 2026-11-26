@@ -559,3 +559,15 @@ def test_the_live_installer_wires_the_engine(monkeypatch: pytest.MonkeyPatch, tm
         monkeypatch.undo()
         monkeypatch.setattr(model_provider, "ensure_dotenv_loaded", lambda: None)
         monkeypatch.setattr(routing_config, "load_routing_config", lambda **_k: {})
+
+
+def test_a_marked_result_is_found_after_mesher_progress_on_the_same_line() -> None:
+    """Phase 15: FreeCAD's mesher prints "(94 %)" with no newline, so three
+    live runs lost their B-rep result behind it."""
+    from live_harness import parse_marked_result
+
+    out = '\t\t\t(93 %)\t\n\t\t\t(94 %)\tLIVECHECK_BREP {"solids": {"A": {"valid": true}}}\n'
+    assert parse_marked_result(out, "LIVECHECK_BREP") == {"solids": {"A": {"valid": True}}}
+    missing = parse_marked_result("(94 %)", "LIVECHECK_BREP", 0, empty={"solids": {}})
+    assert missing["solids"] == {} and missing["error"].startswith("no result (exit 0)")
+    assert parse_marked_result('x LIVECHECK {"valid": true}', "LIVECHECK") == {"valid": True}
