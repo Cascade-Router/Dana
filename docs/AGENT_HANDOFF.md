@@ -1,6 +1,6 @@
 # Dānā — handoff for a research & development agent
 
-**As of:** 2026-11-24 · **HEAD:** the Phase 13 docs commit on `main`; Phase 12 (`a43f59d`) and Phase 13 (`b9ff867` `d0e0755` `db9f65e` `7deaddf`) are local, not pushed (`630e371` = `origin/main`) · **CI:** Build, Hugging Face sync and website deploy all green on `630e371`.
+**As of:** 2026-11-26 · **HEAD:** the Phase 14 docs commit on `main`; Phases 12-14 are local, not pushed (`630e371` = `origin/main`) · **CI:** Build, Hugging Face sync and website deploy all green on `630e371`.
 
 This brief covers what the repository is, what has been built and verified, the rules that keep it working, and the open problems worth researching. Read `README.md` and `ARCHITECTURE.md` next: `ARCHITECTURE.md` is also read by the agent at runtime, so keep it accurate.
 
@@ -27,9 +27,9 @@ It is published as an engineering portfolio piece (AGPL-3.0).
 
 | Check | Result | Command |
 |---|---|---|
-| pytest | **1,695 passed, 3 skipped, 0 failed** (1,698 collected; CI on `630e371`: Python 3.12 on Linux, coverage ≈68%) | `.venv/Scripts/python -m pytest -q` (~6–12 min) |
+| pytest | **1,718 passed, 3 skipped, 0 failed** (1,721 collected, `4a1fd2a`; CI on `630e371`: Python 3.12 on Linux, coverage ≈68%) | `.venv/Scripts/python -m pytest -q` (~6–12 min) |
 | Live benchmark, offline | **12/12 reference solutions pass every check** (scripted model, real loop, mock engine, no network) | `pytest tests/evals/test_live_harness.py` |
-| Offline agent evals | **7/7 tasks; 0 of 70 turns over 2,000 tool-schema tokens** | `python scripts/run_offline_evals.py` |
+| Offline agent evals | **7/7 tasks; 0 of 70 turns over 2,000 tool-schema tokens; peak 1,850** (optional tools fill to `_TOOL_FILL_TARGET`, Phase 14) | `python scripts/run_offline_evals.py` |
 | Kobayashi Maru gauntlet | **5/5** on the mock engine and on real FreeCAD | `python scripts/run_kobayashi_maru.py --mock` |
 | Playwright E2E | **7/7** (real UI + real server + mock engine + scripted model) | `cd frontend && npx playwright test` |
 | Builds | frontend and website build cleanly | `npm run build` in `frontend/` and `website/` |
@@ -38,8 +38,9 @@ It is published as an engineering portfolio piece (AGPL-3.0).
 | Live check (free, two turns) | `nemotron-3.5-lightning:free`, **$0.00**. Turn 1 builds the plate, the user lengthens it to 60 mm in the Parameters tab, and turn 2 ("change the hole radius to 6 mm") is one `update_cad_parameters` call. 3 consecutive correct runs, 16,876.28 mm³ exact, ≤1,999 tool tokens per turn | before `live_check.py`; harness not kept |
 | Live benchmark baseline (free) | `nemotron-3.5-lightning:free`, **$0.00**, one case per tier: **0/3 cases, 1/4 turns** (Tier 3 turn 1 exact); **0 of 88 calls over 2,000** (max 1,999); 591k prompt + 61k completion tokens, 409 s. Failure patterns in §6.1 | `python scripts/live_check.py --case t1_mounting_plate --case t2_sensor_bracket --case t3_hole_spacing_fillets` |
 | Live benchmark after Phase 13 (free) | Same 3 cases, two runs, **$0.00**: **0/3 cases, 0/4 turns** both times; 0 of 215 calls over 2,000 (max 1,999). Run A: 125 calls, 901k + 130k tokens, 892 s. Run B: 90 calls, 599k + 48k tokens, 369 s. The targeted behaviour changed: 0 `modify_freecad_parameter(Placement)` calls (9 before), run B's re-spacing turn was 2 calls with one `update_cad_parameters` (18 before), and pockets on a Part box went 6 → 4 → 0. The failures moved downstream (§6.1). `--all` was not run (the brief's gate is ≥2/3). The local model was not run: Ollama is installed, but its server was not running | same command |
+| Live benchmark after Phase 14 (free) | Same 3 cases, **$0.00**, four runs: **5/12 cases, 9/16 turns** (the benchmark's first passes; every smoke case passed at least once). Final code (`4a1fd2a`), two runs: 1/3 and 1/3 (2/6 cases, 4/8 turns), 18.9 LLM calls per turn, 1.11M tokens, 916 s. The two earlier runs (`66b75b7`) scored 1/3 and 2/3 and found three gaps fixed in `4a1fd2a`. 0 of 296 calls over 2,000 (max 1,850). `--all` not run: the brief's gate is a 2/3 smoke average. Remaining failures in §6.1 | same command |
 
-Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1,993 · validating 1,989 · wrap-up 1,991 (budget 2,000; planning is 1,637 once a session has geometry and the edit tool is offered).
+Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1,850 · validating 1,825 · wrap-up 1,795 (budget 2,000; optional tools fill only to 1,850 since Phase 14, so a schema change no longer lands every capped turn at 1,990-1,999).
 
 ---
 
@@ -95,6 +96,7 @@ Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1
 | 11 | CI fixed (matplotlib `fc-list` under the subprocess guard); catalog sync merged and its workflow made policy-proof; silhouettes and dashed hidden lines in mock drawings plus a DXF button; mock STEP export (FreeCAD reads it back as the identical solid); live two-turn check at $0.00 with four fixes | `a11e278` `5297da6` `8b13333` `92a13d5` `1dfd886` `c346b5e` `de3769e` |
 | 12 | Live-model benchmark: `scripts/live_check.py`, 12 tiered cases with deterministic checks and offline-verified reference solutions, a $0 baseline; mock `create_sketch_extrude` now registers its solid | `a43f59d` |
 | 13 | The three baseline patterns: a loose-solid wrap-up guard and a lossy-reference guard on booleans; a pocket on a Part solid fails fast toward `create_freecad_feature_on_face`, which gains `countersink_diameter`; box/cylinder `placement_x/y/z` are rebuild parameters, and the state block lists every parameter grouped per call. Live reports now keep each failed call's error text | `b9ff867` `d0e0755` `db9f65e` `7deaddf` |
+| 14 | `delete_freecad_object` (a solid plus the history only it used; refuses one with dependents); optional tools fill to 1,850; FreeCAD-style unique default names on the mock; `positions` on face features (a whole bolt pattern, one call, one solid) and `active_body`; superseded names refused naming the living descendant; a cut that removes nothing refused by the engine, edge notches warned, off-face centres refused with the valid range; plan order advisory (a later task's tool runs and is credited to it). Fixed a FreeCAD flat-face check that refused every corner bolt pattern | `7c2c75b` `e51acb0` `6dbd55e` `66b75b7` `4a1fd2a` |
 
 Recurring lesson: **every live-model run found Dana-side defects that scripted tests could not.** Each run so far led to fixes in descriptions, error text, phase offering or prompt wording, each locked in afterwards by a deterministic test.
 
@@ -104,13 +106,13 @@ Recurring lesson: **every live-model run found Dana-side defects that scripted t
 
 Ordered roughly by expected value. Each item states what is known, not what is assumed.
 
-1. **Live-model evaluation at scale.** `scripts/live_check.py` runs 12 tiered cases with code-checked results (§7). On `nemotron-3.5-lightning:free`, one case per tier: the Phase 12 baseline was 0/3 cases and 1/4 turns, and Phase 13's two reruns were 0/3 and 0/4. The three Phase 12 patterns are fixed and the model's behaviour changed (§2, WHITE_PAPER §5.3), but what stops it now is further downstream. Candidate Phase 14 work, each worth a test that replays the run's calls (`tool_args` and error `reason`s are in the JSON):
-   - *No way to delete an abandoned attempt:* the model rebuilt a part correctly from scratch, but the first attempt stays loose, and the loose-solid guard asks for a cut or fuse it cannot give. A `delete_freecad_object` tool needs mock, FreeCAD, IR and rebuild support, plus schema tokens: a design decision.
-   - *Cuts that miss:* hole cylinders placed as if the plate were centred on the origin (a box is placed by its corner) cut nothing, or a notch at the edge, and "succeed". A deterministic note when a cut removes nothing, or when the tool's box lies mostly outside the base's, would surface it.
-   - *Plan friction:* after its own `insert_task` calls the model was refused a valid hole cut as "out of order" until the repeat guard stopped the turn, and `create_plan` refuses to replace an active plan.
-   - *Name bookkeeping:* after a face feature consumes its target, the model keeps naming the original even though the error names the successor. Unambiguous linear chains could redirect like booleans do; the strict refusal was deliberate (Fix #3), so this needs a decision.
-   (Phase 12 docs said t2's slot cut from the original plate dropped both holes. It didn't: the boolean redirect kept them.)
-   *Research:* `--repeat` for success rates (the two reruns differ as much as before and after), more free models, the paid lane, and the local model (item 3).
+1. **Live-model evaluation at scale.** `scripts/live_check.py` runs 12 tiered cases with code-checked results (§7). On `nemotron-3.5-lightning:free`, one case per tier: Phase 12 0/3 cases; Phase 13 0/6 over two runs; Phase 14 5/12 over four runs (2/6 on the final code). Phase 13's four traps are fixed and the model's behaviour shows it (`modify_freecad_parameter(Placement)` 9 → 0, face features 0 → 14 successful calls per run pair, `delete_freecad_object` used). What stops it now:
+   - *Restart instead of repair:* refused once, the model rebuilds the part from scratch under new names and leaves the old attempts standing (6 solids); the loose-solid guard names `delete_freecad_object`, which it used once in four runs.
+   - *Invented arguments to the iteration cap:* `target`, `new_name`, `diameter` are rejected with the valid list, but the model repeats them until 30 steps are spent.
+   - *Script first:* one run opened with `execute_freecad_script`; it is denied in unattended runs, and the model stopped.
+   - *Provider transport:* one turn ended on a reset connection (`WinError 10054`) to OpenRouter.
+   - *Corner-relative coordinates inside the face* (u, v = 10, 15 meant as corner offsets) pass every check: only the result's geometry shows it.
+   *Research:* `--repeat` with more runs (one run per case swings by ±1 case), more free models, the paid lane, and the local model (item 3; Ollama installed, server not running on 2026-11-26).
 2. **Deterministic sketch→CAD.** OCR-grounded blueprint numbers pass through the LLM before becoming tool arguments, a transcription risk. *Research:* a blueprint→IR executor (primitives + relationship offsets → placed geometry), and how it should interact with the plan gate.
 3. **Small/local model reliability.** The design target is `qwen2.5-coder:14b` at 8k context, but recent live checks used cloud models. *Research:* measure the local model with `scripts/live_check.py --provider local --model qwen2.5-coder:14b --num-ctx 8192` (not yet run: on 2026-11-24 Ollama was installed but not running); study whether compaction levels hurt tool-call accuracy.
 4. **Tool-description engineering as a measurable variable.** Several fixes were one-sentence wording changes (placement origin, "not a bounding-box corner"). *Research:* A/B description variants against live models, given that only the first sentence survives minification.

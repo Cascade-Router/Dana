@@ -166,11 +166,33 @@ The targeted behaviour changed. The placement loop is gone. In run B, re-spacing
 
 With one run per case, these results are noisy. The variance between the two reruns (31 against 22.5 calls per turn) is as large as any before/after difference.
 
+**Phase 14.** Each downstream failure got a deterministic fix, again locked in by tests that replay the live calls:
+
+- *Abandoned attempts.* `delete_freecad_object` removes a standing solid together with the history only it used, since deleting a boolean's result alone un-hides its operands in FreeCAD. It refuses a solid something was built on, naming the dependents.
+- *Name churn.* `positions` cuts a whole bolt pattern in one face-feature call: one boolean, one result. A result reports `active_body`. A superseded name is refused naming its living descendant ("'Plate' was superseded by 'Hole2'. Retry using object_name='Hole2'"), never redirected.
+- *Missed cuts.* A cut that removes no material is refused by the engine before anything is saved, naming both boxes and the corner-placement rule. A cut that only notches an edge succeeds with a warning. A face-feature centre off the face is refused with the valid u and v ranges.
+- *Plan friction.* Plan order is advisory: a later task's tool runs and is credited to that task. Real dependencies (unknown or superseded objects, measuring before positioning) still block.
+- *Token headroom.* The 1,999-token peaks were not schema bloat. Capped phases added optional tools until the next one would cross the 2,000 budget. They now fill to 1,850.
+
+Replaying Phase 13's run A explained its t3 failure: the repair cut succeeded, but the mock named it `Cut` again where FreeCAD makes `Cut001`. That cycle in the topology graph made the strict fillet refuse the live solid; default names are now unique. A real-FreeCAD test of the bolt pattern found a bug older than the benchmark: the flat-face check picked the face with the nearest centre of mass, which for a corner hole is a side face. Every corner bolt pattern had failed on FreeCAD.
+
+| | Phase 12 (`a43f59d`) | Phase 13 (`9e69995`) | Phase 14 (`4a1fd2a`) |
+|---|---|---|---|
+| Runs | 1 | 2 | 2 (plus 2 on `66b75b7`) |
+| Cases passed | 0/3 | 0/6 | 2/6 (5/12 over all four) |
+| Turns passed | 1/4 | 0/8 | 4/8 (9/16) |
+| LLM calls per turn | 22.0 | 26.9 | 18.9 (18.5) |
+| Max tool-schema tokens | 1,999 | 1,999 | 1,850 |
+| Tokens per run (prompt + completion) | 652k | 839k | 556k |
+| Wall-clock per run | 409 s | 631 s | 458 s |
+
+Every smoke case has now passed at least once: t3 three times, t1 and t2 once each. The runs on `66b75b7` scored 1/3 and 2/3 and found three more gaps, fixed in `4a1fd2a`: `positions` is the complete list (the model sent u = v = 0 beside four corners and got a fifth hole); a name a standing object already has is refused (FreeCAD would suffix it, the mock overwrote it); and the benchmark's t2 check demanded a chamfer although the model used the real countersink. With one run per case a result swings by a case either way, and the two final runs averaged 1/3, below the 2/3 the brief set for running all 12 cases. What still stops the model: rebuilding from scratch under new names rather than repairing (it used `delete_freecad_object` once in four runs), repeating invented arguments until the 30-step cap, opening with a FreeCAD script (denied unattended), one dropped provider connection, and corner-relative coordinates that happen to lie inside the face.
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its results so far are one free model on three cases, three runs in all; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its results so far are one free model on three cases, seven runs in all; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
