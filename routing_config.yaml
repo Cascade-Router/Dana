@@ -92,11 +92,15 @@ fleet:
   # successor, nvidia/nemotron-3-super-120b-a12b:free, went the same way on
   # 2026-11-01 (the monthly catalog sync marked it deprecated);
   # nemotron-3.5-lightning:free (1M context, tool calling) ran Phase 11's
-  # live two-turn checks on 2026-11-02. DANA_OPENROUTER_MODEL, when set,
-  # replaces this slug (and supplies OpenRouter's fallback list).
+  # live two-turn checks on 2026-11-02. Phase 15 (2026-11-26, real
+  # FreeCAD) scored it 2/9 on the smoke cases against 6/6 for
+  # nemotron-3-ultra-550b-a55b:free (1M context, tools, $0), which became
+  # the default; lightning stays one --model / DANA_OPENROUTER_MODEL away.
+  # DANA_OPENROUTER_MODEL, when set, replaces this slug (and supplies
+  # OpenRouter's fallback list).
   - id: openrouter_free
     provider: openrouter
-    model: nvidia/nemotron-3.5-lightning:free
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
     api_key_env: OPENROUTER_API_KEY
     context_window: 1000000
     cost_per_1m_prompt: 0.0

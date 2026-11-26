@@ -274,8 +274,9 @@ def test_resolve_openai_endpoint_openrouter_defaults(monkeypatch: pytest.MonkeyP
     assert key == "test-openrouter-key"
     assert base == "https://openrouter.ai/api/v1"
     # meta-llama/llama-3.3-70b-instruct:free stopped being free on OpenRouter
-    # (live 404); the built-in default is the verified replacement.
-    assert model == "nvidia/nemotron-3.5-lightning:free"
+    # (live 404); the built-in default is the verified replacement (Phase
+    # 16: the model that scored 6/6 on the real-FreeCAD smoke cases).
+    assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
     assert fallback_models == []
     assert headers["HTTP-Referer"] == "https://github.com/"
     assert headers["X-Title"] == "Dana CAD Agent"

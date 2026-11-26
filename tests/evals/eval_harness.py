@@ -645,19 +645,48 @@ def _task5_checks(run: Run) -> list[Check]:
 # --- Task 6: a second turn edits what the first built -------------------------------
 
 # "[3] Hole: radius=4 height=10 placement_x=20": one line per call (Phase 13).
-_PARAMETER_GROUP_RE = re.compile(r"^\[(?P<call>\d+)\] (?P<title>[^:]+): (?P<fields>.+)$", re.M)
+_PARAMETER_GROUP_RE = re.compile(r"^\[(?P<calls>\d+(?:,\d+)*)\] (?P<title>[^:]+): (?P<fields>.+)$", re.M)
+# "at x,y=(30,0) (15,26)" or "at x=20 100": where each call of a grouped line sits.
+_SPOTS_RE = re.compile(r"\bat (?P<axes>[a-z](?:,[a-z])*)=(?P<spots>.+)$")
+_AXIS_FIELD = {"x": "placement_x", "y": "placement_y", "z": "placement_z", "u": "u", "v": "v"}
+
+
+def _member_titles(title: str, count: int) -> list[str]:
+    """"BoltHole1..6" -> BoltHole1 .. BoltHole6; "Pin{1,3}" -> Pin1, Pin3."""
+    if count == 1:
+        return [title]
+    span = re.fullmatch(r"(.*?)(\d+)\.\.(\d+)", title)
+    if span:
+        return [f"{span[1]}{i}" for i in range(int(span[2]), int(span[3]) + 1)]
+    listed = re.fullmatch(r"(.*?)\{([\d,]+)\}", title)
+    if listed:
+        return [f"{listed[1]}{i}" for i in listed[2].split(",")]
+    return [title.split(" +", 1)[0]] + [f"{title}#{i}" for i in range(2, count + 1)]
 
 
 def _prompt_parameters(system_prompt: str) -> dict[str, tuple[float, str]]:
     """``label -> (value, id)`` from the "## Current CAD model" block, where
-    label is "<title>.<field>" and id "<call>.<field>"."""
+    label is "<title>.<field>" and id "<call>.<field>". A grouped line
+    (``[3,5] Hole1..2: radius=4 at x=20 100``) gives one entry per call."""
     block = system_prompt.split("## Current CAD model", 1)[-1] if "## Current CAD model" in system_prompt else ""
     found: dict[str, tuple[float, str]] = {}
     for group in _PARAMETER_GROUP_RE.finditer(block.split("\n## ", 1)[0]):
-        for item in group["fields"].split():
-            field, _, value = item.partition("=")
-            if value:
-                found[f"{group['title']}.{field}"] = (float(value), f"{group['call']}.{field}")
+        calls = group["calls"].split(",")
+        titles = _member_titles(group["title"], len(calls))
+        fields_text, spots = group["fields"], None
+        match = _SPOTS_RE.search(fields_text)
+        if match:
+            fields_text = fields_text[: match.start()]
+            axes = [_AXIS_FIELD[a] for a in match["axes"].split(",")]
+            values = re.findall(r"-?[\d.]+(?:e-?\d+)?", match["spots"])
+            spots = [dict(zip(axes, map(float, values[i * len(axes):(i + 1) * len(axes)]))) for i in range(len(calls))]
+        for index, (call, title) in enumerate(zip(calls, titles)):
+            for item in fields_text.split():
+                field, _, value = item.partition("=")
+                if value:
+                    found[f"{title}.{field}"] = (float(value), f"{call}.{field}")
+            for field, value in (spots[index] if spots else {}).items():
+                found[f"{title}.{field}"] = (value, f"{call}.{field}")
     return found
 
 

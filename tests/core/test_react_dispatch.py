@@ -3424,11 +3424,13 @@ def test_no_cad_phase_offers_the_uncapped_catalog(case: str, monkeypatch: pytest
     offered = {t["function"]["name"] for t in tools}
     if case != "planning":
         assert {"search_tool_catalog", "load_specific_tool"} <= offered
-    if case not in ("planning", "done"):
+    if case not in ("planning", "done", "executing, tool-mapped task"):
         assert "mark_task_completed" in offered
     if case == "executing, tool-mapped task":
         # The task's tool and plan management, not memory/skills/create_plan.
-        assert offered == rd._PLAN_CORE_TOOL_IDS | {"create_freecad_box"}
+        # Its tool's success advances the plan, so mark_task_completed (a
+        # no-op here, 45 of 252 live calls in Phase 15) is not offered.
+        assert offered == (rd._PLAN_CORE_TOOL_IDS - {"mark_task_completed"}) | {"create_freecad_box"}
     if case == "executing, wrong-tool escape hatch":
         assert "create_freecad_box" in offered  # the task's own tool is always kept
     if case == "validating":
@@ -3486,7 +3488,8 @@ def test_the_five_heaviest_cad_tools_in_one_task_fit_the_budget(monkeypatch: pyt
     assert rd._count_tokens(json.dumps(full)) > rd._TOOL_TOKEN_BUDGET  # the case is real
     tools = _executing_tools_for(monkeypatch, "fsm-five-heaviest", heaviest)
     offered = {t["function"]["name"] for t in tools}
-    assert heaviest | rd._EXECUTING_MUST_KEEP_TOOL_IDS <= offered
+    # mark_task_completed would be a no-op: the task advances on its own tools.
+    assert heaviest | (rd._EXECUTING_MUST_KEEP_TOOL_IDS - {"mark_task_completed"}) <= offered
     assert rd._count_tokens(json.dumps(tools)) <= rd._TOOL_TOKEN_BUDGET
     by_name = {t["function"]["name"]: t for t in full}
     for tool_id in heaviest:

@@ -120,8 +120,8 @@ def test_turn_two_sees_every_hole_parameter_without_guessing(run_ref: list[Run])
     assert rd._count_tokens(block) <= 200, rd._count_tokens(block)
     assert "more calls" not in block and "older" not in block  # nothing hidden
     assert "Solids: Fillet 120×50×8" in block and "hole_cylinder_1 " not in block.split("\n")[1]
-    assert "] hole_cylinder_1: radius=4 height=10 placement_x=20 placement_y=25 placement_z=-1" in block
-    assert "] hole_cylinder_2: radius=4 height=10 placement_x=100 placement_y=25 placement_z=-1" in block
+    # The two alike holes share one line; their x positions are listed in call order.
+    assert "] hole_cylinder_1..2: radius=4 height=10 placement_y=25 placement_z=-1 at x=20 100" in block
     assert "Fillet radius: value=2" in block
     assert "Placement" not in block  # the field the live model guessed is never suggested
 

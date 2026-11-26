@@ -310,9 +310,18 @@ def report_path(report_dir: Path, started: dt.datetime, provider: str, model: st
 
 
 def _git_sha() -> str | None:
+    """HEAD's short SHA, with "+dirty" when tracked files differ from it.
+    Read when the run starts: the code a run executes is what was checked
+    out then (Phase 15's 12-case report named a commit made mid-run)."""
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=10)
-        return out.stdout.strip() or None
+        sha = out.stdout.strip()
+        if not sha:
+            return None
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True, timeout=10
+        ).stdout.strip()
+        return f"{sha}+dirty" if dirty else sha
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -397,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
 
     budget = rd._TOOL_TOKEN_BUDGET
     started = dt.datetime.now()
+    sha_at_start = _git_sha()
     print(f"live_check: {len(cases)} case(s) x {args.repeat} on {settings['provider']}:{settings['model']}"
           f" engine={args.engine}{' (FreeCAD STEP read-back on)' if freecadcmd else ''}", flush=True)
     before = snapshot_real_workspace()
@@ -421,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     meta = {
         "started_at": started.isoformat(timespec="seconds"),
         "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
-        "git_sha": _git_sha(),
+        "git_sha": sha_at_start,
         "provider": settings["provider"],
         "model": settings["model"],
         "base_url": settings["base_url"],
@@ -431,6 +441,9 @@ def main(argv: list[str] | None = None) -> int:
                      "max_react_iterations": server._MAX_REACT_ITERATIONS, "num_ctx": args.num_ctx
                      if settings["provider"] == "local" else None},
     }
+    sha_at_end = _git_sha()
+    if sha_at_end != sha_at_start:
+        meta["git_sha_at_end"] = sha_at_end  # HEAD moved while the run was going
     report = build_report(records, meta, budget)
     leaked = workspace_changes(before, snapshot_real_workspace())
     report["real_workspace_changes"] = leaked[:20]

@@ -778,7 +778,7 @@ class ModelProvider:
             # llama-3.3-70b-instruct") -- verified-live, tool-calling-capable
             # replacement; see DANA_OPENROUTER_MODEL's own .env comment for the
             # verification method (openrouter.ai/api/v1/models, not a blog post).
-            model = model_list[0] if model_list else "nvidia/nemotron-3.5-lightning:free"
+            model = model_list[0] if model_list else "nvidia/nemotron-3-ultra-550b-a55b:free"
             fallback_models = model_list[1:]
             if not key:
                 raise RuntimeError("No API key configured for cloud provider='openrouter'")

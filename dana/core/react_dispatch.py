@@ -1934,7 +1934,36 @@ def _unavailable_tool_ids() -> frozenset[str]:
         hidden |= HEADLESS_PRUNED_TOOL_IDS
     if is_unattended():
         hidden |= ALWAYS_PROMPT_TOOL_IDS
+    if _manual_completion_redundant():
+        hidden |= {"mark_task_completed"}
     return hidden
+
+
+def _manual_completion_redundant(session_id: str | None = None) -> bool:
+    """True while ``mark_task_completed`` could only be a no-op, so it is not
+    offered: the active task declares tools (its own tool's success advances
+    the plan) and nothing else has run against it yet, or the plan is
+    finished. Phase 15's 12-case live run spent 45 of 252 LLM calls on it,
+    13 of them inside t2_enclosure's 30-step cap. It comes back the moment
+    a manual close is the way forward: a task with no fixed tool, a task
+    some other tool did the work for (``_plan_gate_count``), a parked
+    VALIDATING task, or tasks pending with none active."""
+    sid = session_id if session_id is not None else get_session_id()
+    entry = _PLAN_STATE_REGISTRY.get(sid) or {}
+    if not entry.get("has_plan"):
+        return False
+    tasks = entry.get("tasks") or []
+    if not tasks:
+        return False  # a free-text plan: nothing auto-advances
+    active = next((t for t in tasks if t.get("status") == "active"), None)
+    if active is None:
+        return not any(t.get("status") == "pending" for t in tasks)
+    return (
+        entry.get("fsm_state") == "executing"
+        and bool(active.get("expected_tool_ids"))
+        and not active.get("tool_escape_hatch")  # its own tool keeps failing
+        and _plan_gate_count(sid) == 0
+    )
 
 
 def is_visual_inspection_tool(tool_id: str) -> bool:
@@ -4084,10 +4113,18 @@ def _format_focused_plan_anchor(objective: str, tasks: list[dict[str, Any]]) -> 
         lines.append("")
     if active is not None:
         lines.append(f"--> CURRENT ACTIVE TASK: {active.get('id')}: {active.get('description')}")
-        lines.append(
-            "ACTION REQUIRED: Execute ONLY the geometry tools for this specific task, then "
-            "call `mark_task_completed` to advance."
-        )
+        if active.get("expected_tool_ids"):
+            # Its own tool's success advances the plan; telling the model to
+            # mark it too cost a no-op call per task in Phase 15.
+            lines.append(
+                "ACTION REQUIRED: Execute ONLY the geometry tools for this specific task; the plan "
+                "advances by itself when they succeed."
+            )
+        else:
+            lines.append(
+                "ACTION REQUIRED: Execute ONLY the geometry tools for this specific task, then "
+                "call `mark_task_completed` to advance."
+            )
     else:
         lines.append(
             "--> No task is currently marked active. If tasks remain pending, call "

@@ -961,10 +961,24 @@ def _resolve_parameter_overrides(session: dict[str, Any], arguments: Any) -> tup
     resolved: dict[str, float] = {}
     for key, value in raw.items():
         param_id = key if key in ids else by_label.get(str(key).strip().lower())
-        if param_id is None:
+        targets = [param_id] if param_id is not None else _grouped_ids(str(key), ids)
+        if not targets:
             return {}, f"unknown parameter {key!r}; editable: {known}"
-        resolved[param_id] = _parameter_value(value)
+        for target in targets:
+            resolved[target] = _parameter_value(value)
     return resolved, None
+
+
+def _grouped_ids(key: str, ids: set[str]) -> list[str]:
+    """``"3,5,7.height"`` (or ``"[3,5,7].height"``), a grouped state-block
+    line's id, as ``["3.height", "5.height", "7.height"]``; empty unless
+    every one exists."""
+    calls, _, field = key.strip().rpartition(".")
+    calls = calls.strip("[] ")
+    if "," not in calls or not field:
+        return []
+    out = [f"{c.strip()}.{field.strip()}" for c in calls.split(",") if c.strip()]
+    return out if out and all(i in ids for i in out) else []
 
 
 async def _agent_parameter_update(websocket: WebSocket, session: dict[str, Any], call: Any) -> ToolResult:
@@ -1030,27 +1044,75 @@ def _bbox_text(bbox: Any) -> str:
     return f"{'×'.join(num(v) for v in size)} from ({', '.join(num(v) for v in lo)}) to ({', '.join(num(v) for v in hi)})"
 
 
-def _parameter_groups(params: list[dict[str, Any]]) -> list[str]:
-    """``[3] hole_cylinder_1: radius=4 height=10 placement_x=20 placement_y=25``:
-    one line per call, keyed by the id prefix, so every editable value fits
-    the block (one "label=value mm [id]" item per field hid most of a
-    model's parameters behind "+7 more"). The shown names are the id's field
+def _call_title(titles: list[str]) -> str:
+    """"BoltHole1..6" for BoltHole1..BoltHole6, else "Rib +2 alike"."""
+    if len(titles) == 1:
+        return titles[0]
+    parts = [re.fullmatch(r"(.*?)(\d+)", t) for t in titles]
+    if all(parts) and len({m.group(1) for m in parts}) == 1:
+        nums = [int(m.group(2)) for m in parts]
+        if nums == list(range(nums[0], nums[0] + len(nums))):
+            return f"{parts[0].group(1)}{nums[0]}..{nums[-1]}"
+        return f"{parts[0].group(1)}{{{','.join(map(str, nums))}}}"
+    return f"{titles[0]} +{len(titles) - 1} alike"
+
+
+def _parameter_groups(params: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """One line per call, keyed by the id prefix
+    (``[3] hole_cylinder_1: radius=4 height=10 placement_x=20``), so every
+    editable value fits the block. Calls that differ only in placement share
+    a line: ``[3,5,7] BoltHole1..3: radius=4 height=10 at x,y=(30,0) (15,26)
+    (-15,26)``, and ``"3,5,7.height"`` edits all of them. A live flange's
+    six bolt holes used to take six lines; the last four were cut and an
+    edit to "every hole" missed them. The shown names are the id's field
     names, so "<call>.<field>" is always a valid id. A zero placement is
-    left out; the header says boxes and cylinders take it."""
+    left out; the header says boxes and cylinders take it. Each entry is
+    ``(line, short)``: ``short`` says "at 6 spots" instead of listing them,
+    for a block that would not fit otherwise."""
     from dana.plugins.freecad.rebuild import PLACEMENT_FIELDS
 
-    groups: dict[str, list[str]] = {}
+    fields: dict[str, dict[str, str]] = {}
     titles: dict[str, str] = {}
     for p in params:
         call, _, field = str(p["id"]).partition(".")
         title, _, label_field = str(p["label"]).rpartition(".")
         titles.setdefault(call, f"{title} {label_field}" if label_field and label_field != field else title)
-        if field in PLACEMENT_FIELDS and float(p["value"]) == 0.0:
-            groups.setdefault(call, [])
-            continue
         unit = "" if p["unit"] in ("", "mm") else f" {p['unit']}"
-        groups.setdefault(call, []).append(f"{field}={float(p['value']):g}{unit}")
-    return [f"[{call}] {titles[call]}: {' '.join(items)}" for call, items in groups.items() if items]
+        fields.setdefault(call, {})[field] = f"{float(p['value']):g}{unit}"
+
+    # Calls whose values are identical except where they sit (a placement,
+    # a face feature's u/v) share a line, in first-call order. The title is
+    # part of the key: a face feature's title names its face ("Disc top
+    # feature"), so features on different faces never merge.
+    position_fields = (*PLACEMENT_FIELDS, "u", "v")
+    groups: dict[tuple, list[str]] = {}
+    for call, values in fields.items():
+        shape = tuple(sorted(values))
+        shared = tuple((f, v) for f, v in sorted(values.items()) if f not in position_fields)
+        kind = " ".join(titles[call].split()[-2:]) if titles[call].endswith(" feature") else ""
+        groups.setdefault((shape, shared, kind), []).append(call)
+
+    lines = []
+    for calls in groups.values():
+        first = fields[calls[0]]
+        varying = [f for f in position_fields if f in first and len({fields[c][f] for c in calls}) > 1]
+        items = [
+            f"{f}={v}" for f, v in first.items()
+            if f not in varying and not (f in PLACEMENT_FIELDS and float(v.split()[0]) == 0.0)
+        ]
+        short = list(items)
+        if varying:
+            axes = ",".join(f.rsplit("_", 1)[-1] for f in varying)
+            spots = " ".join(
+                "(" + ",".join(fields[c][f] for f in varying) + ")" if len(varying) > 1 else fields[c][varying[0]]
+                for c in calls
+            )
+            items.append(f"at {axes}={spots}")
+            short.append(f"at {len(calls)} {axes} spots")
+        if items:
+            head = f"[{','.join(calls)}] {_call_title([titles[c] for c in calls])}: "
+            lines.append((head + " ".join(items), head + " ".join(short)))
+    return lines
 
 
 def _cad_state_block(session: dict[str, Any]) -> str:
@@ -1059,8 +1121,10 @@ def _cad_state_block(session: dict[str, Any]) -> str:
     with its CURRENT value (after any Parameters-tab rebuild between turns),
     grouped by call. A new turn starts from [system, user] only, so without
     this turn 2 can't see what turn 1 built. Kept within
-    _CAD_STATE_MAX_TOKENS: the oldest solids and the last calls' parameters
-    give way first, summarized as "+N"."""
+    _CAD_STATE_MAX_TOKENS: the oldest solids, then the oldest parameter
+    lines after the first (the base stock), give way first, summarized as
+    "+N". The newest features are the likeliest to be edited next; a live
+    flange edit missed the bolt holes the old newest-first trim hid."""
     from dana.core.react_dispatch import _count_tokens
     from dana.plugins.freecad.call_log import loose_solids
     from dana.plugins.freecad.rebuild import parameter_table
@@ -1084,18 +1148,35 @@ def _cad_state_block(session: dict[str, Any]) -> str:
         if table["reason"]:
             lines.append("Parameters can't be edited: some steps have no replay.")
         elif grps or hidden_grps:
-            lines.append("Parameters by call, id = <call>.<field> (boxes/cylinders also take placement_x/y/z, 0 if unlisted):")
-            lines.extend(grps)
-            if hidden_grps:
-                lines.append(f"+{hidden_grps} more calls (an unknown id's error lists every parameter)")
-            lines.append(f'Change them with {PARAMETER_EDIT_TOOL_ID}(overrides={{"<id>": value}}), not a new build.')
+            lines.append(
+                f'Edit with {PARAMETER_EDIT_TOOL_ID}(overrides={{"<id>": value}}), not a new build. '
+                'id = <call>.<field>, or "3,5.<field>" for a [3,5] line; '
+                "boxes/cylinders take placement_x/y/z, 0 if unlisted:"
+            )
+            if hidden_grps and len(grps) > 1:
+                # The base stock stays first; the cut lines sat right after it.
+                lines.append(grps[0])
+                lines.append(f"+{hidden_grps} older calls (an unknown id's error lists every parameter)")
+                lines.extend(grps[1:])
+            else:
+                if hidden_grps:
+                    lines.append(f"+{hidden_grps} older calls (an unknown id's error lists every parameter)")
+                lines.extend(grps)
         return "\n".join(lines)
 
-    sols, grps = list(solids), list(groups)
+    full = [line for line, _ in groups]
+    sols, grps = list(solids), list(full)
     text = render(sols, 0, grps, 0)
     while _count_tokens(text) > _CAD_STATE_MAX_TOKENS and (sols or grps):
-        if grps and (len(grps) >= len(sols) or not sols):
-            grps.pop()
+        shortened = next((i for i, g in enumerate(grps) if g in full and groups[full.index(g)][1] != g), None)
+        if len(sols) > 1:
+            sols.pop(0)
+        elif shortened is not None:
+            grps[shortened] = groups[full.index(grps[shortened])][1]  # oldest spot list first
+        elif len(grps) > 2:
+            grps.pop(1)  # the oldest line after the base stock
+        elif grps:
+            grps.pop(0)
         else:
             sols.pop(0)
         text = render(sols, len(solids) - len(sols), grps, len(groups) - len(grps))

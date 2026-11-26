@@ -571,3 +571,49 @@ def test_a_marked_result_is_found_after_mesher_progress_on_the_same_line() -> No
     missing = parse_marked_result("(94 %)", "LIVECHECK_BREP", 0, empty={"solids": {}})
     assert missing["solids"] == {} and missing["error"].startswith("no result (exit 0)")
     assert parse_marked_result('x LIVECHECK {"valid": true}', "LIVECHECK") == {"valid": True}
+
+
+def test_the_report_names_the_commit_the_run_started_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """Phase 15's 12-case report named 85bc8a0, a commit made while it ran
+    on 66b7c63: the SHA was read when the run ended."""
+    import contextlib
+    import json
+
+    import eval_harness
+    import live_harness
+
+    shas = iter(["aaa1111", "bbb2222"])
+    monkeypatch.setattr(live_check, "_git_sha", lambda: next(shas))
+
+    @contextlib.contextmanager
+    def no_environment(_workspace: Any, installer: Any = None) -> Any:
+        yield []
+
+    def one_pass(case: Any, _run_ref: Any, **_k: Any) -> Any:
+        return SimpleNamespace(case=case, passed=True, error=None, duration_s=1.0,
+                               failure_modes=lambda: [], calls=[], turns=[])
+
+    monkeypatch.setattr(eval_harness, "standalone_environment", no_environment)
+    monkeypatch.setattr(live_harness, "run_case", one_pass)
+    import logging
+
+    try:
+        code = live_check.main(["--case", "t1_mounting_plate", "--provider", "local", "--model", "m",
+                                "--freecad-readback", "off", "--report-dir", str(tmp_path)])
+    finally:
+        logging.disable(logging.NOTSET)  # main() silences warnings process-wide
+    assert code == 0
+    report = json.loads(next(tmp_path.glob("live_*.json")).read_text(encoding="utf-8"))
+    assert report["git_sha"] == "aaa1111" and report["git_sha_at_end"] == "bbb2222"
+
+
+def test_a_dirty_tree_is_marked_in_the_sha(monkeypatch: pytest.MonkeyPatch) -> None:
+    outputs = {"rev-parse": "abc1234\n", "status": " M dana/api/server.py\n"}
+
+    def fake_run(cmd: list[str], **_k: Any) -> Any:
+        return SimpleNamespace(stdout=outputs[cmd[1]])
+
+    monkeypatch.setattr(live_check.subprocess, "run", fake_run)
+    assert live_check._git_sha() == "abc1234+dirty"
+    outputs["status"] = ""
+    assert live_check._git_sha() == "abc1234"
