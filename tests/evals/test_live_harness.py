@@ -383,3 +383,18 @@ def test_main_list_and_config_errors(capsys: pytest.CaptureFixture[str]) -> None
     finally:
         logging.disable(logging.NOTSET)  # main() silences logging for its run
     assert "unknown case" in capsys.readouterr().err
+
+
+def test_a_feature_check_accepts_an_alternative_route() -> None:
+    """t2's countersink: a chamfer, or the face feature's countersink_diameter
+    (the check predated Phase 13's real countersink and failed a correct part)."""
+    countersink = Feature("countersink", "perform_freecad_edge_operation", {"operation": "chamfer"},
+                          alternatives=(Feature("countersink", "create_freecad_feature_on_face", {"operation": "cut"},
+                                                has_args=("countersink_diameter",)),))
+    box = _box((0, 0, 0), (10, 10, 10))
+    plain = _rec("create_freecad_feature_on_face", name="Hole", args={"operation": "cut", "radius": 2})
+    sunk = _rec("create_freecad_feature_on_face", name="Sunk", args={"operation": "cut", "radius": 2,
+                                                                     "countersink_diameter": 9})
+    for lineage, ok in (([plain], False), ([plain, sunk], True)):
+        checks, _ = geometry_checks(Expect((10, 10, 10), (1, 1e9), features=(countersink,)), [box], lineage)
+        assert next(c for c in checks if c.name == "feature: countersink").passed is ok

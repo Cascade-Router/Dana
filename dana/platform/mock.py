@@ -2696,10 +2696,10 @@ class MockFreeCADEngine(BaseCADEngine):
         import numpy as np
         import trimesh
 
-        from dana.plugins.freecad.ir import face_feature_extra_positions
+        from dana.plugins.freecad.ir import face_feature_centres
 
         try:
-            extra_positions = face_feature_extra_positions(u, v, positions)
+            listed_centres = face_feature_centres(positions)
         except ValueError as exc:
             return {"ok": False, "error": f"create_feature_on_face: {exc}"}
 
@@ -2746,7 +2746,7 @@ class MockFreeCADEngine(BaseCADEngine):
         normal = np.array(_MOCK_FACE_NORMAL[face_key])
         u_axis = np.array(_MOCK_FACE_U_AXIS[face_key])
         v_axis = np.array(_MOCK_FACE_V_AXIS[face_key])
-        centres = [(float(u), float(v)), *extra_positions]
+        centres = [(c[0], c[1]) for c in listed_centres] if listed_centres else [(float(u), float(v))]
         half_u = abs(float(np.dot(u_axis, hi - lo))) / 2.0
         half_v = abs(float(np.dot(v_axis, hi - lo))) / 2.0
         off_face = [(cu, cv) for cu, cv in centres if abs(cu) > half_u + 1e-6 or abs(cv) > half_v + 1e-6]

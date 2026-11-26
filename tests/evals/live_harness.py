@@ -92,13 +92,17 @@ class Probe:
 class Feature:
     """A call that must be in the final solid's lineage: ``tool`` with the
     arguments in ``where``, and ``value_range`` bounding its ``value``
-    argument (a fillet radius, a chamfer size)."""
+    argument (a fillet radius, a chamfer size). ``has_args`` must be present
+    and non-empty; ``alternatives`` are other calls that count the same (a
+    countersink cut by a chamfer or by a face feature's countersink_diameter)."""
 
     name: str
     tool: str
     where: dict[str, Any] = field(default_factory=dict)
     value_range: tuple[float, float] | None = None
     min_count: int = 1
+    has_args: tuple[str, ...] = ()
+    alternatives: tuple["Feature", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -251,6 +255,8 @@ def _feature_matches(rec: Any, feature: Feature) -> bool:
     args = rec.arguments or {}
     if any(str(args.get(k, "")).strip().lower() != str(v).lower() for k, v in feature.where.items()):
         return False
+    if any(args.get(k) in (None, "", 0) for k in feature.has_args):
+        return False
     if feature.value_range is not None:
         try:
             value = float(args.get("value"))
@@ -296,7 +302,7 @@ def geometry_checks(expect: Expect, meshes: list[Any], lineage: list[Any]) -> tu
             f"{'material' if inside else 'empty'} at {[round(p, 2) for p in point]}",
         ))
     for feature in expect.features:
-        found = sum(1 for rec in lineage if _feature_matches(rec, feature))
+        found = sum(1 for rec in lineage if any(_feature_matches(rec, f) for f in (feature, *feature.alternatives)))
         checks.append(Check(f"feature: {feature.name}", found >= feature.min_count, f"{found} in the part's lineage"))
     return checks, measured
 

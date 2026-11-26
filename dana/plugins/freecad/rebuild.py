@@ -156,6 +156,8 @@ def parameter_table(records: list[CadCallRecord], geometry_tool_ids: frozenset[s
                 continue  # absent / None (e.g. a circle profile has no width)
             if step["kind"] == "pocket" and field == "depth" and step.get("through_all"):
                 continue
+            if field in ("u", "v") and step.get("centres"):
+                continue  # positions gave every centre; u and v are ignored
             expose[f"{plan.record_of_step[pos]}.{field}"] = [(pos, field)]
 
     params = []

@@ -2566,9 +2566,18 @@ def _reject_lossy_references(tool_id: str, arguments: dict[str, Any]) -> None:
                 f"deleting it would break them. Delete the standing solid instead: '{resolve_living_leaf(target)}'."
             )
         return
+    name = arguments.get("name")
+    if (isinstance(name, str) and name.strip() in dag["nodes"] and not _consumer_of(dag, name.strip())
+            and tool_id != "update_cad_parameters"):
+        # FreeCAD would call the new object "<name>001"; the mock overwrote
+        # the standing one (a live run named a face feature after its own
+        # helper cylinder, and every later call cascaded into errors).
+        raise RuntimeError(
+            f"{tool_id}: '{name.strip()}' is already a standing object in this session. Give the new object a "
+            "new name (or omit name)."
+        )
     if not dag["edges"]:
         return
-    name = arguments.get("name")
     if isinstance(name, str) and name.strip() and _consumer_of(dag, name.strip()):
         current = resolve_living_leaf(name.strip())
         raise RuntimeError(

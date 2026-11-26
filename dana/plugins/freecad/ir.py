@@ -1055,19 +1055,22 @@ def _face_axes(
     return _FACE_NORMAL[key], _FACE_U_AXIS[key], _FACE_V_AXIS[key], _FACE_ORIGIN_EXPR[key]
 
 
-def face_feature_extra_positions(u: float, v: float, positions: Any) -> list[list[float]]:
-    """The centres ``positions`` adds to (u, v): a list of [u, v] pairs (or
-    the same list sent as a JSON string), in order, without (u, v) itself or
-    repeats. Raises ValueError for anything that isn't pairs of numbers."""
+def face_feature_centres(positions: Any) -> list[list[float]] | None:
+    """Every [u, v] centre ``positions`` gives, in order and without repeats,
+    or None when it gives none (the single (u, v) call). When given, it is
+    the COMPLETE list and u, v are ignored: Phase 14's first live run sent
+    u = v = 0 as placeholders beside four corner centres and got a fifth
+    hole in the middle. Accepts the list as a JSON string; raises
+    ValueError for anything that isn't [u, v] pairs."""
     if positions in (None, "", []):
-        return []
+        return None
     if isinstance(positions, str):
         try:
             positions = json.loads(positions)
         except ValueError:
             raise ValueError("positions must be a list of [u, v] pairs, e.g. [[-42, -22], [42, -22]]") from None
-    seen = {(float(u), float(v))}
-    extra: list[list[float]] = []
+    seen: set[tuple[float, float]] = set()
+    centres: list[list[float]] = []
     for item in positions if isinstance(positions, (list, tuple)) else [None]:
         try:
             pair = (float(item[0]), float(item[1])) if len(item) == 2 else None
@@ -1077,8 +1080,8 @@ def face_feature_extra_positions(u: float, v: float, positions: Any) -> list[lis
             raise ValueError("positions must be a list of [u, v] pairs, e.g. [[-42, -22], [42, -22]]")
         if pair not in seen:
             seen.add(pair)
-            extra.append([pair[0], pair[1]])
-    return extra
+            centres.append([pair[0], pair[1]])
+    return centres
 
 
 def _feature_on_face_composite(
@@ -1150,8 +1153,8 @@ def _feature_on_face_composite(
         "length": float(length) if length is not None else None,
         # A 90° cone at the hole's mouth (circle cuts only); None = plain hole.
         "countersink_diameter": countersink,
-        # More centres for the same profile in this one call (a bolt pattern).
-        "extra_positions": face_feature_extra_positions(u, v, positions),
+        # Every centre of this one call (a bolt pattern), or None for (u, v) alone.
+        "centres": face_feature_centres(positions),
         "u": float(u),
         "v": float(v),
         "extent": extent_f,

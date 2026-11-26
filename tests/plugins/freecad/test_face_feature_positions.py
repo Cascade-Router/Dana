@@ -5,7 +5,9 @@ each call consumes its target and returns a new name, and the model kept
 naming the original plate. Strict refusal stays (no silent redirect), but:
 
 * ``positions`` cuts the same profile at several centres in one call: a
-  4-hole bolt pattern is one boolean and one result name;
+  4-hole bolt pattern is one boolean and one result name. It is the
+  COMPLETE list (u, v are then ignored): the first live run sent u = v = 0
+  as placeholders beside four corners and got a fifth hole in the middle;
 * a successful call that consumed its input says ``active_body``;
 * a superseded name is refused naming the CURRENT descendant and the exact
   retry, not just the next hop.
@@ -63,7 +65,7 @@ def test_a_bolt_pattern_is_one_call_and_one_solid() -> None:
 
     cad, log = MockFreeCADEngine(), CadCallLog()
     assert _run(cad, log, "create_freecad_box", _PLATE).ok
-    result = _run(cad, log, "create_freecad_feature_on_face", _PATTERN)  # (u, v) repeated in positions: counted once
+    result = _run(cad, log, "create_freecad_feature_on_face", _PATTERN)
     assert result.ok, result.payload
     assert result.payload["name"] == result.payload["active_body"] == "Drilled"
     mesh = _mock_mesh("Drilled")
@@ -79,7 +81,7 @@ def test_positions_sent_as_a_json_string_work_and_bad_ones_say_how() -> None:
     assert _run(cad, log, "create_freecad_box", _PLATE).ok
     bad = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": [[1, 2, 3]]})
     assert bad.ok is False and "positions must be a list of [u, v] pairs" in bad.payload["reason"]
-    good = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": json.dumps(_BOLTS[1:])})
+    good = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": json.dumps(_BOLTS)})
     assert good.ok, good.payload
     assert (2 - _mock_mesh("Drilled").euler_number) // 2 == 4
 
@@ -94,6 +96,7 @@ def test_a_rebuild_moves_every_hole_of_the_pattern() -> None:
     assert _run(cad, log, "create_freecad_feature_on_face", _PATTERN).ok
     geometry = frozenset({"create_freecad_box", "create_freecad_feature_on_face"})
     ids = {p["label"]: p["id"] for p in parameter_table(log.records, geometry)["params"]}
+    assert "Plate top feature.u" not in ids  # positions gave every centre; u and v do nothing
     result = rebuild_mock(log, {ids["Plate top feature.radius"]: 3}, session_id=get_session_id(), engine=cad,
                           handlers=rd.TOOL_HANDLERS, geometry_tool_ids=geometry)
     assert result["ok"], result
@@ -119,7 +122,7 @@ def test_the_ir_renders_one_tool_for_every_centre() -> None:
     from dana.plugins.freecad import ir
 
     steps = ir.unroll_composite(ir.get_composite_ir("create_freecad_feature_on_face"), dict(_PATTERN))
-    assert steps[0]["extra_positions"] == _BOLTS[1:]
+    assert steps[0]["centres"] == _BOLTS
     script = ir.render_ir_script(steps, doc_mode="new", final_var=steps[-1]["var"], marker="OK")
     assert "for _du, _dv in _centres_" in script and ".fuse(_one_" in script
 
@@ -139,3 +142,30 @@ def test_freecad_cuts_the_whole_pattern_in_one_call(monkeypatch: pytest.MonkeyPa
     exact = 30000 - 4 * math.pi * 2.5**2 * 5 - 4 * (math.pi * 2 / 3 * (4.5**2 + 4.5 * 2.5 + 2.5**2) - math.pi * 2.5**2 * 2)
     assert result.payload["geometry"]["volume"] == pytest.approx(exact, rel=1e-6)
     assert result.payload["active_body"] == "Drilled"
+
+
+def test_placeholder_u_v_beside_positions_add_no_hole() -> None:
+    """Phase 14's first live run: u = v = 0 beside the four corners."""
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    result = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "u": 0, "v": 0})
+    assert result.ok, result.payload
+    assert (2 - _mock_mesh("Drilled").euler_number) // 2 == 4  # not 5
+
+
+def test_a_name_a_standing_object_has_is_refused() -> None:
+    """Phase 14's second live run named a face feature after its own helper
+    cylinder; FreeCAD would make "countersink1001", the mock overwrote it."""
+    from dana.platform import mock
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    assert _run(cad, log, "create_freecad_cylinder", {"name": "countersink1", "radius": 4.5, "height": 3,
+                                                      "placement_x": 10, "placement_y": 15, "placement_z": 6}).ok
+    clash = _run(cad, log, "create_freecad_feature_on_face", {**_PATTERN, "positions": None, "name": "countersink1"})
+    assert clash.ok is False
+    assert "'countersink1' is already a standing object in this session" in clash.payload["reason"]
+    assert {"Plate", "countersink1"} <= set(mock._mock_object_registry())  # nothing overwritten

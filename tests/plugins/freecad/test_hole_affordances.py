@@ -167,6 +167,6 @@ def test_the_first_sentence_names_holes_and_the_schema_stays_lean() -> None:
     assert description.startswith("Cuts a hole, slot or countersink")
     assert "countersink_diameter" in schema["function"]["parameters"]["properties"]
     # 557 before Phase 13 (countersink_diameter paid for by shorter u/v text: 562); Phase 14's
-    # positions (a whole bolt pattern in one call) adds 56. Capped phases fill optional tools only
-    # to 1,850, so the turn budget holds.
-    assert rd._count_tokens(json.dumps([schema])) <= 618
+    # positions (a whole bolt pattern in one call, the complete list of centres) and the countersink
+    # radius hint add 59. Capped phases fill optional tools only to 1,850, so the turn budget holds.
+    assert rd._count_tokens(json.dumps([schema])) <= 621

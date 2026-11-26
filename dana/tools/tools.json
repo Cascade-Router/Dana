@@ -1454,13 +1454,13 @@
           "type": "array",
           "items_type": "array",
           "required": false,
-          "description_en": "More [u, v] centres for the same profile in this one call, e.g. [[-42, -22], [42, 22]]."
+          "description_en": "Every [u, v] centre for one call, e.g. [[-42, -22], [42, 22]]; u, v then ignored."
         },
         {
           "name": "countersink_diameter",
           "type": "number",
           "required": false,
-          "description_en": "Circle cuts only: 90 deg countersink diameter at the face."
+          "description_en": "Circle cuts only: 90 deg countersink diameter; radius stays the hole's."
         },
         {
           "name": "name",

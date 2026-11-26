@@ -4725,8 +4725,8 @@ def create_feature_on_face(
         )
     except ValueError as exc:
         return _error(f"create_feature_on_face: {exc}")
-    if steps[0].get("extra_positions"):
-        dims["positions"] = [[steps[0]["u"], steps[0]["v"]], *steps[0]["extra_positions"]]
+    if steps[0].get("centres"):
+        dims["positions"] = steps[0]["centres"]
 
     dims["extent"] = steps[0]["extent"]
     dims["u"] = steps[0]["u"]

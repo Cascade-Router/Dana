@@ -275,7 +275,11 @@ T2_SENSOR_BRACKET = LiveCase(
             volume=(0.99 * (12600 - 2 * PI * 2.25**2 * 6 - 720 - 2 * 47.7), 1.01 * (12600 - 2 * PI * 2.25**2 * 6 - 720)),
             through_holes=3,
             holes=(Holes(count=3, span=(50, 0)),),
-            features=(Feature("countersink (chamfer)", "perform_freecad_edge_operation", {"operation": "chamfer"}),),
+            # Either route: a chamfer on the hole edges, or (since Phase 13) the face
+            # feature's own 90° countersink_diameter.
+            features=(Feature("countersink", "perform_freecad_edge_operation", {"operation": "chamfer"},
+                              alternatives=(Feature("countersink", "create_freecad_feature_on_face", {"operation": "cut"},
+                                                    has_args=("countersink_diameter",)),)),),
         ),
         reference=[
             Step("create_freecad_box", {"name": "Plate", "length": 70, "width": 30, "height": 6}),
