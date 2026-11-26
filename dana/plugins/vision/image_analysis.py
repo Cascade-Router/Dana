@@ -23,68 +23,64 @@ from PIL import Image
 from dana.core.model_provider import ModelProvider, cloud_fallback_enabled, cloud_provider_name, ensure_dotenv_loaded
 from dana.plugins.os.file_system import PathEscapeError, resolve_sandboxed_path
 from dana.plugins.vision.ocr_grounding import extract_blueprint_dimensions
+from dana.plugins.vision.sketch_constraints import (
+    BASE_FIELDS,
+    FEATURE_FIELDS,
+    FEATURE_OPTIONAL_FIELDS,
+    PATTERN_FIELDS,
+    SketchGraph,
+)
+from dana.plugins.vision.sketch_resolver import Resolution, resolve_sketch
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
 # suffix -> MIME type; also doubles as the allowlist of supported image types.
 _ALLOWED_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
-# Two-pass CSG extraction, replacing a single combined-schema prompt: asking
-# llava:7b for bounding-box + primitives + relationships + joints in ONE
-# response (confirmed live) let it complete the first couple sections
-# correctly and then fall into an alternating-value repetition loop
-# (radius=10mm/radius=5mm forever) trying to enumerate a long primitives
-# list, never reaching the later sections at all. Splitting the primitives
-# extraction (pass 1) from the relationships/joints extraction (pass 2,
-# fed pass 1's own JSON back as context) gives the model two much shorter
-# generations instead of one long one, and JSON-with-a-fixed-schema instead
-# of free markdown gives analyze_reference_design's caller (create_plan)
-# something machine-parseable rather than text it has to re-summarize.
-#
-# No "bounding_box_mm" in pass 1's own schema anymore -- confirmed live
-# across every real run this session that llava:7b reports it as a hard
-# {0,0,0} regardless of what else improved (two-pass splitting, OCR
-# grounding, label legibility), a persistent model behavior on this
-# specific field, not an input-quality problem. analyze_reference_design
-# now computes the bounding box deterministically from OCR's own per-view
-# numbers instead (see _compute_deterministic_bbox) and never asks the VLM
-# to guess it at all.
-_CSG_PASS1_PROMPT = (
-    "You are an autonomous CAD blueprint analyzer viewing one or more orthographic "
-    "projections of a mechanical part (a single view, or a composite grid of "
-    "multiple views on a white background — treat each panel as one standard "
-    "view, e.g. front/top/side, not a separate object).\n\n"
-    "Extract the primary geometric primitives. Cross-reference multiple views to "
-    "resolve depth a single view can't show, and read any dashed/dotted "
-    "hidden-line detail. These are unscaled reference drawings: extract the "
-    "topological primitive shapes and their relative proportions.\n"
+# Sketch to CAD reads a drawing into a Sketch Constraint Graph
+# (sketch_constraints.py): the base body, the features, their qualitative
+# placement, and each printed dimension's TEXT. It used to ask the VLM for
+# primitive sizes and relationship offsets (two passes, CSG JSON), and the
+# chat model then retyped those numbers into tool calls: a misread or a
+# mis-added offset went straight to the kernel. Now the VLM transcribes and
+# sketch_resolver.resolve_sketch computes every number; the chat model only
+# calls build_part_from_sketch.
+def _field_guide() -> str:
+    bases = "; ".join(f"{kind} {', '.join((*req, *opt))}" for kind, (req, opt) in BASE_FIELDS.items())
+    features = "; ".join(
+        f"{kind} {', '.join((*FEATURE_FIELDS[kind], *FEATURE_OPTIONAL_FIELDS.get(kind, ())))}" for kind in FEATURE_FIELDS
+    )
+    patterns = "; ".join(f"{p} {', '.join(fields)}" for p, fields in PATTERN_FIELDS.items() if fields)
+    return f"Base fields: {bases}.\nFeature fields: {features}.\nPattern fields: {patterns}."
+
+
+_SKETCH_GRAPH_PROMPT = (
+    "You are reading a mechanical sketch or drawing of ONE part (a single view, or a grid of "
+    "orthographic views of the same part on a white background).\n\n"
+    "Report only what is drawn and written. Never compute, convert, add or estimate a number: "
+    "each dimension is reported as the text printed on the drawing.\n"
     "{ocr_context}\n\n"
     "Output ONLY valid JSON matching this exact schema:\n"
     "{\n"
-    '  "primitives": [{"id": str, "type": "box|cylinder|sphere", "dimensions": '
-    '{"length": float, "width": float, "height": float, "radius": float}}]\n'
+    '  "base": {"kind": "plate|l_bracket|flange|enclosure|spacer", "name": str},\n'
+    '  "features": [{"id": str, "kind": "hole|slot|cutout|fillet|chamfer|standoff", '
+    '"pattern": "single|symmetric_4_corner|bolt_circle|linear", "count": int or null, '
+    '"face": "top|bottom|front|back|left|right|upright", "centered": bool}],\n'
+    '  "callouts": [{"target": "base.<field> or <feature id>.<field>", '
+    '"text": "the dimension exactly as printed, e.g. 60, Ø8, 4x M4, R3, PCD 60", '
+    '"confidence": "high|medium|low"}]\n'
     "}\n"
+    "{field_guide}\n"
+    "Use one callout per printed dimension. Mark anything hard to read as low confidence. Leave "
+    "out a dimension the drawing does not show; never invent one.\n"
     "Stop generation immediately after closing the JSON object."
 )
 
-_CSG_PASS2_PROMPT = (
-    "You are an autonomous CAD blueprint analyzer viewing the same orthographic "
-    "projection(s) again.\n\n"
-    "Given these primitives previously extracted from the drawing:\n"
-    "{primitives_json}\n\n"
-    "Analyze the visual drawing again and determine their spatial relationships "
-    "and kinematic joints.\n"
-    "Output ONLY valid JSON matching this exact schema:\n"
-    "{\n"
-    '  "relationships": [{"parent_id": str, "child_id": str, "attachment_type": '
-    '"face_to_face|edge_to_edge|concentric", "offset": {"x": float, "y": float, '
-    '"z": float}}],\n'
-    '  "joints": [{"parent_id": str, "child_id": str, "type": '
-    '"fixed|revolute|prismatic", "axis": [float, float, float]}]\n'
-    "}\n"
-    "Stop generation immediately after closing the JSON object."
+_REPAIR_SUFFIX = (
+    "\n\nYour previous answer was rejected by the schema:\n{errors}\n"
+    "Output the corrected JSON only."
 )
-
 
 def _stitch_images(image_paths: list[Path]) -> str:
     """Composites 2+ orthographic views into one grid image (white
@@ -220,7 +216,7 @@ def _extract_json_pass(
 
 def _build_ocr_context(dimensions_by_view: dict[str, list[str]]) -> str:
     """Formats extract_blueprint_dimensions's per-view OCR output into the
-    pass-1 prompt's {ocr_context} slot. With real detections, tells the VLM
+    extraction prompt's {ocr_context} slot. With real detections, tells the VLM
     to treat them as a hard numeric floor rather than estimating, grouped
     by view name so it has a shot at mapping numbers onto the right axis —
     a flat, ungrouped list was confirmed live to make the model smear loose
@@ -237,12 +233,9 @@ def _build_ocr_context(dimensions_by_view: dict[str, list[str]]) -> str:
     return (
         "### HARD DIMENSIONAL CONSTRAINTS ###\n"
         "The following dimensions were deterministically extracted via OCR, "
-        "grouped by projection view. Map these values to the correct X/Y/Z "
-        "axes based on standard orthographic projection rules (e.g. the FRONT "
-        "view gives width/height, the TOP view gives width/depth). You MUST "
-        "use these exact numerical values for the bounding box and primitives "
-        "wherever they plausibly correspond to a dimension you are "
-        "extracting:\n" + "\n".join(ocr_lines)
+        "grouped by projection view (the FRONT view gives width/height, the "
+        "TOP view width/depth). Copy these exact texts into the callouts of "
+        "the dimensions they label:\n" + "\n".join(ocr_lines)
     )
 
 
@@ -303,33 +296,11 @@ def analyze_workspace_image(
     return {"ok": False, "error": "all VLM providers failed", "attempts": attempts}
 
 
-def _is_degenerate_dimensions(values: Any) -> bool:
-    """True if ``values`` (a bounding-box or primitive-dimensions dict) is
-    empty, missing, or every entry is zero/non-numeric.
-
-    VLM JSON is untrusted output, not a validated contract — a stray string
-    or nested object in a dimension field is exactly as useless downstream
-    as an explicit ``0.0``, so both fail this gate the same way rather than
-    crashing analyze_reference_design with an uncaught ValueError/TypeError
-    on ``float(v)``.
-    """
-    if not values:
-        return True
-    entries = values.values() if isinstance(values, dict) else values
-    for v in entries:
-        try:
-            if float(v) != 0.0:
-                return False
-        except (TypeError, ValueError):
-            continue
-    return True
-
-
 def _compute_deterministic_bbox(dimensions_by_view: dict[str, list[str]]) -> dict[str, float]:
     """Computes the overall bounding box from OCR's own per-view numbers
-    directly, in Python — never asks the VLM for it (see _CSG_PASS1_PROMPT's
-    own comment on why: a confirmed-live persistent {0,0,0} regardless of
-    every other input-quality fix this session).
+    directly, in Python. Since Phase 16 it cross-checks the resolved part's
+    extents (``_ocr_cross_check``): llava:7b once reported every bounding
+    box as {0,0,0}, so the VLM is never asked for one.
 
     Best case — all three of FRONT/TOP/RIGHT present (the standard 3-view
     orthographic set this pipeline's own synthetic test generator produces):
@@ -385,106 +356,116 @@ def _compute_deterministic_bbox(dimensions_by_view: dict[str, list[str]]) -> dic
     return {"x": x, "y": y, "z": z}
 
 
-def _validate_numerical_integrity(blueprint: dict[str, Any]) -> tuple[bool, str]:
-    """Hard gate run before analyze_reference_design ever reports
-    ``ok: True`` — a VLM hallucinating STRUCTURALLY valid JSON (parses fine,
-    content is wrong/empty) is a confirmed-live failure mode of llava:7b on
-    these unscaled synthetic drawings (see this module's two-pass rewrite
-    above), and an all-zero bounding box or primitive would silently
-    corrupt any downstream scaling/CAD-generation step that trusted it at
-    face value instead of erroring loudly here.
+def _schema_errors(exc: ValidationError) -> str:
+    return "\n".join(
+        f"- {'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()[:8]
+    )
 
-    Also checks relationship/joint referential integrity — confirmed live
-    that pass 2 can reference a parent_id/child_id that doesn't exist in
-    pass 1's own primitives list at all (a hallucinated id), which none of
-    the dimension checks above would ever catch since it isn't a dimension
-    problem.
-    """
-    bbox = blueprint.get("bounding_box") or {}
-    if _is_degenerate_dimensions(bbox):
-        return False, f"Degenerate bounding box detected: {bbox}"
 
-    primitives = blueprint.get("primitives") or []
-    if not primitives:
-        return False, "No primitives extracted"
+def _read_sketch_graph(
+    provider_client: ModelProvider, prompt: str, image_b64: str, mime_type: str
+) -> tuple[SketchGraph | None, list[str], str]:
+    """The VLM's Sketch Constraint Graph, validated. One repair pass with
+    the schema's errors when the first answer is rejected. ``(graph,
+    attempts, error)``."""
+    data, attempts = _extract_json_pass(provider_client, prompt, image_b64, mime_type)
+    if data is None:
+        return None, attempts, "the vision model returned no JSON"
+    try:
+        return SketchGraph.model_validate(data), attempts, ""
+    except ValidationError as exc:
+        errors = _schema_errors(exc)
+    repair = prompt + _REPAIR_SUFFIX.replace("{errors}", errors)
+    data, more = _extract_json_pass(provider_client, repair, image_b64, mime_type)
+    attempts += more
+    if data is None:
+        return None, attempts, f"the sketch graph was rejected and the repair returned no JSON:\n{errors}"
+    try:
+        return SketchGraph.model_validate(data), attempts, ""
+    except ValidationError as exc:
+        return None, attempts, f"the sketch graph was rejected twice:\n{_schema_errors(exc)}"
 
-    valid_ids: set[str] = set()
-    for prim in primitives:
-        prim_id = str(prim.get("id", ""))
-        if prim_id:
-            valid_ids.add(prim_id)
-        dims = prim.get("dimensions") or {}
-        if _is_degenerate_dimensions(dims):
-            return False, f"Degenerate primitive dimensions detected in {prim_id}: {dims}"
 
-    for rel in blueprint.get("relationships") or []:
-        if str(rel.get("parent_id")) not in valid_ids or str(rel.get("child_id")) not in valid_ids:
-            return False, f"Dangling relationship reference detected: {rel}"
+def resolution_summary(resolution: Resolution) -> dict[str, Any]:
+    """What the chat model sees of a resolution: the numbers code computed,
+    the questions to ask, never the tool calls (it must not retype them)."""
+    out = resolution.to_dict()
+    out.pop("steps", None)
+    return out
 
-    for joint in blueprint.get("joints") or []:
-        if str(joint.get("parent_id")) not in valid_ids or str(joint.get("child_id")) not in valid_ids:
-            return False, f"Dangling joint reference detected: {joint}"
 
-    return True, ""
+def resolve_sketch_graph(
+    sketch: dict[str, Any], answers: dict[str, Any] | None = None
+) -> tuple[Resolution | None, str]:
+    """``sketch`` (a stored graph) with the user's ``answers``
+    (``{"<target>": "<dimension text>"}``) as high-confidence callouts that
+    replace every earlier reading of that target, resolved. ``(resolution,
+    error)``."""
+    data = json.loads(json.dumps(sketch))
+    if answers:
+        if not isinstance(answers, dict):
+            return None, 'answers must be {"<target>": "<dimension text>"}'
+        targets = {str(t) for t in answers}
+        data["callouts"] = [c for c in data.get("callouts") or [] if c.get("target") not in targets]
+        data["callouts"] += [{"target": str(t), "text": str(v), "confidence": "high"} for t, v in answers.items()]
+    try:
+        graph = SketchGraph.model_validate(data)
+    except ValidationError as exc:
+        return None, "the answers do not fit the sketch:\n" + _schema_errors(exc)
+    return resolve_sketch(graph), ""
+
+
+def _ocr_cross_check(resolution: Resolution, dimensions_by_view: dict[str, list[str]]) -> None:
+    """A note when the three standard views' OCR numbers imply a different
+    overall size than the resolved part."""
+    if not resolution.ok or not resolution.extents:
+        return
+    if not all(dimensions_by_view.get(view) for view in ("FRONT", "TOP", "RIGHT")):
+        return
+    bbox = _compute_deterministic_bbox(dimensions_by_view)
+    ocr = sorted(round(v, 3) for v in bbox.values())
+    resolved = sorted(round(v, 3) for v in resolution.extents)
+    if ocr != resolved:
+        resolution.notes.append(
+            f"OCR of the three views suggests {' × '.join(f'{v:g}' for v in ocr)} mm overall; the resolved part is "
+            f"{' × '.join(f'{v:g}' for v in resolved)} mm. Check the sketch's reading."
+        )
 
 
 def analyze_reference_design(
     file_paths: list[str], *, api_keys: dict[str, str] | None = None
 ) -> dict[str, Any]:
-    """Reads one or more sandboxed reference images and asks the VLM to reverse
-    them into a fixed-schema JSON CAD blueprint (bounding box / primitives /
-    spatial relationships / joints), instead of ``analyze_workspace_image``'s
-    open-ended ``query`` — the point here is a deterministic, machine-parsed
-    shape the next ReAct turn's ``create_plan`` call can read primitives and
-    mates off of, not a caption.
+    """Reads one or more sandboxed reference images into a Sketch
+    Constraint Graph (sketch_constraints.py) and resolves it with code
+    (sketch_resolver.resolve_sketch). Read-only; never raises.
 
-    Two VLM passes, not one: asking for the full schema in a single response
-    (confirmed live) let llava:7b complete a couple of primitives correctly,
-    then fall into an alternating-value repetition loop trying to enumerate
-    a long primitives list, never reaching relationships/joints at all. Pass
-    1 (``_CSG_PASS1_PROMPT``) extracts just the primitives; pass 2
-    (``_CSG_PASS2_PROMPT``) is given pass 1's own JSON back as context and
-    asked only for relationships + joints — two much shorter generations
-    instead of one long one. Each pass retries across every candidate
-    provider independently (see ``_extract_json_pass``).
+    The VLM reports topology (base body kind, features, qualitative
+    placement) and each printed dimension's text; it never reports a
+    coordinate or a derived size, and the schema refuses one. Every number
+    is computed by the resolver, which also asks structured clarification
+    questions instead of guessing (a missing, conflicting or low-confidence
+    dimension, a hole too close to an edge). The result carries the graph
+    (``sketch``, stored by the dispatcher for ``build_part_from_sketch``)
+    and the resolution without its tool calls, so the chat model never
+    retypes a number.
 
-    The bounding box is NOT asked of the VLM at all (pass 1's own schema has
-    no such field) — confirmed live across every real run this session that
-    llava:7b reports it as a hard ``{0,0,0}`` regardless of what else
-    improved, a persistent model behavior on this one field. It's computed
-    deterministically instead, from OCR's own per-view numbers (see
-    ``_compute_deterministic_bbox``), which — verified live — reproduces a
-    real part's true bounding box exactly when a full FRONT/TOP/RIGHT view
-    triple is present.
+    One extraction pass plus, when the schema rejects the answer, one
+    repair pass given the validation errors (``_read_sketch_graph``); each
+    pass tries every candidate provider (``_extract_json_pass``).
 
     ``file_paths`` takes more than one path when the user supplied multiple
-    orthographic views (front/top/side) of the same part — a single 2D image
-    is depth-ambiguous. Multiple views are composited into one grid image
-    (``_stitch_images``) before being sent, rather than passed as separate
-    ``image_url`` blocks in the same message — see that function's docstring
-    for the confirmed-live degenerate-output failure that caused this; that
-    same composite is reused for both passes. Shares every other plumbing/
-    safety detail with ``analyze_workspace_image`` (sandboxed path
-    resolution, suffix allowlist, local-first VLM fallback, BYOK
-    ``api_keys`` threading) — see that function's docstring for why each of
-    those exists; read-only, never raises.
+    orthographic views of the same part (a single 2D image is
+    depth-ambiguous). Multiple views are composited into one grid image
+    (``_stitch_images``) rather than separate ``image_url`` blocks: llava:7b
+    fell into a repetition loop on stacked images. Shares the sandboxed path
+    resolution, suffix allowlist, local-first VLM fallback and BYOK
+    ``api_keys`` threading with ``analyze_workspace_image``.
 
-    Both passes returning parseable JSON is necessary but not sufficient —
-    a VLM can hallucinate a structurally valid but numerically/referentially
-    empty result (confirmed live: an invented primitive with all-zero
-    dimensions, a relationship/joint referencing a primitive id that
-    doesn't exist in pass 1's own output). ``_validate_numerical_integrity``
-    runs as a hard gate before this ever reports ``ok: True``, so a caller
-    building geometry from ``blueprint`` never has to separately re-check
-    for degenerate values or dangling references.
-
-    Pass 1's prompt also gets a deterministic OCR floor
-    (``ocr_grounding.extract_blueprint_dimensions``, run against the
-    original per-view files): when the drawing actually has legible
-    printed dimensions, those exact strings are handed to the VLM as hard
-    constraints instead of letting it estimate; when there's nothing
-    legible (or easyocr isn't installed), pass 1 falls back to the
-    original "don't guess exact millimeter tolerances" guidance.
+    The prompt gets a deterministic OCR floor
+    (``ocr_grounding.extract_blueprint_dimensions`` on the original per-view
+    files): legible printed dimensions are listed so the VLM copies them as
+    callout text instead of estimating. With all three standard views, the
+    same OCR numbers cross-check the resolved extents.
     """
     if not file_paths:
         return {"ok": False, "error": "at least one file_path is required"}
@@ -528,7 +509,7 @@ def analyze_reference_design(
             return {"ok": False, "error": f"could not composite views: {exc}"}
         mime_type = "image/png"
 
-    # Deterministic OCR floor under pass 1 -- reads the ORIGINAL per-view
+    # Deterministic OCR floor under the extraction pass -- reads the ORIGINAL per-view
     # files (not the composite built above), since full-resolution
     # originals give EasyOCR the best chance at legible text. Best-effort
     # per file (returns {} if easyocr isn't installed or a drawing has no
@@ -536,45 +517,41 @@ def analyze_reference_design(
     # collision (see ocr_grounding.py's own docstring) -- caught here rather
     # than left to propagate, since this whole function is documented
     # read-only/never-raises just like analyze_workspace_image. Computed
-    # once and reused for both the pass-1 prompt context AND the bounding
-    # box below -- the same OCR numbers ground both.
+    # once and reused for the prompt context AND the extents cross-check.
     try:
         dimensions_by_view = extract_blueprint_dimensions(file_paths)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    prompt_1 = _CSG_PASS1_PROMPT.replace("{ocr_context}", _build_ocr_context(dimensions_by_view))
-
+    prompt = (
+        _SKETCH_GRAPH_PROMPT.replace("{ocr_context}", _build_ocr_context(dimensions_by_view))
+        .replace("{field_guide}", _field_guide())
+    )
     provider_client = ModelProvider(api_keys=api_keys)
+    graph, attempts, error = _read_sketch_graph(provider_client, prompt, image_b64, mime_type)
+    if graph is None:
+        logger.warning("analyze_reference_design: %s", error)
+        return {"ok": False, "error": error, "attempts": attempts}
 
-    pass_1_data, attempts_1 = _extract_json_pass(provider_client, prompt_1, image_b64, mime_type)
-    if pass_1_data is None:
-        return {"ok": False, "error": "pass 1 (bounding box/primitives) failed", "attempts": attempts_1}
-
-    prompt_2 = _CSG_PASS2_PROMPT.replace("{primitives_json}", json.dumps(pass_1_data, indent=2))
-    pass_2_data, attempts_2 = _extract_json_pass(provider_client, prompt_2, image_b64, mime_type)
-    if pass_2_data is None:
-        return {
-            "ok": False,
-            "error": "pass 2 (spatial relationships/joints) failed",
-            "attempts": attempts_2,
-            "primitives": pass_1_data,
-        }
-
-    blueprint = {
-        "bounding_box": _compute_deterministic_bbox(dimensions_by_view),
-        "primitives": pass_1_data.get("primitives", []),
-        "relationships": pass_2_data.get("relationships", []),
-        "joints": pass_2_data.get("joints", []),
+    resolution = resolve_sketch(graph)
+    _ocr_cross_check(resolution, dimensions_by_view)
+    if resolution.ok:
+        next_step = (
+            "Call build_part_from_sketch to build it; code computed every number above. "
+            "Do not retype these numbers into other tools."
+        )
+    else:
+        next_step = (
+            "Ask the user the clarification questions, then call build_part_from_sketch with "
+            'answers={"<target>": "<their dimension>"}. Do not guess.'
+        )
+    return {
+        "ok": True,
+        "paths": file_paths,
+        "sketch": graph.model_dump(mode="json"),
+        "resolution": resolution_summary(resolution),
+        "ocr_dimensions": dimensions_by_view,
+        "next": next_step,
     }
 
-    # Hard failure on a structurally-valid-but-numerically-degenerate
-    # result (e.g. an all-zero bounding box) — see _validate_numerical_integrity.
-    is_valid, error_msg = _validate_numerical_integrity(blueprint)
-    if not is_valid:
-        logger.warning("analyze_reference_design: blueprint validation failed: %s", error_msg)
-        return {"ok": False, "error": error_msg, "blueprint": blueprint}
 
-    return {"ok": True, "paths": file_paths, "blueprint": blueprint}
-
-
-__all__ = ("analyze_workspace_image", "analyze_reference_design")
+__all__ = ("analyze_reference_design", "analyze_workspace_image", "resolution_summary", "resolve_sketch_graph")

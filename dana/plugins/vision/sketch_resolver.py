@@ -718,6 +718,28 @@ def _edge_breaks(r: _Resolver) -> None:
 # --- entry point ----------------------------------------------------------------------
 
 
+def _audit(r: _Resolver, feature: Feature) -> None:
+    """The questions ``feature`` raises on its own (its count, sizes and
+    pattern dimensions), for a sketch whose base could not be resolved."""
+    fid, kind = feature.id, feature.kind
+    if kind in ("fillet", "chamfer"):
+        r.value(f"{fid}.{'radius' if kind == 'fillet' else 'size'}")
+        return
+    count = r.count_of(feature)
+    for name in FEATURE_FIELDS[kind]:
+        r.value(f"{fid}.{name}", fit=feature.fit, thread_ok=(kind == "hole" and name == "diameter"))
+    if feature.pattern == "bolt_circle":
+        r.value(f"{fid}.bolt_circle_diameter")
+    elif feature.pattern == "linear" and (count or 0) > 1:
+        r.value(f"{fid}.spacing")
+    elif feature.pattern == "symmetric_4_corner" and not any(
+        f"{fid}.{name}" in r.by_target for name in ("edge_margin", "spacing_x", "spacing_y")
+    ):
+        r.ask(f"{fid}.edge_margin", "missing", f"{fid}: the sketch gives neither the edge margin nor the hole "
+              "spacing of the four corner holes. How far is each hole centre from the edges?")
+
+
+
 def resolve_sketch(graph: SketchGraph | dict[str, Any]) -> Resolution:
     """Every number of the part ``graph`` describes, as tool calls, or the
     clarifications that stop it. Pure: runs nothing."""
@@ -726,6 +748,10 @@ def resolve_sketch(graph: SketchGraph | dict[str, Any]) -> Resolution:
     r = _Resolver(graph)
     regions = _base(r)
     if regions is None:
+        # Still ask about every feature, so one round of questions covers
+        # the whole sketch.
+        for feature in graph.features:
+            _audit(r, feature)
         r.res.steps = []
         return r.res
     _edge_breaks(r)

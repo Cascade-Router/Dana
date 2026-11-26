@@ -2486,6 +2486,15 @@ def _acknowledges_failure(content: str) -> bool:
     return any(marker in lowered for marker in _FAILURE_ACKNOWLEDGEMENT_MARKERS)
 
 
+def _asks_for_sketch_answers(last_failure: tuple[str, str, int], content: str) -> bool:
+    """A sketch build refused for want of answers, and a reply that asks
+    the user for them: the right reply, not a hidden failure."""
+    from dana.core.react_dispatch import SKETCH_BUILD_TOOL_ID
+
+    tool_id, message, _count = last_failure
+    return tool_id == SKETCH_BUILD_TOOL_ID and "answer(s)" in message and "?" in content
+
+
 async def _run_react_loop(
     websocket: WebSocket,
     session: dict[str, Any],
@@ -2751,7 +2760,9 @@ async def _run_react_loop(
             )
             return
 
-        if last_failure is not None and not _acknowledges_failure(content):
+        if last_failure is not None and not _acknowledges_failure(content) and not _asks_for_sketch_answers(
+            last_failure, content
+        ):
             # Verification gate against hallucinated success: the LAST tool
             # actually dispatched failed (last_failure is threaded through
             # every _run_react_loop/_execute_and_continue recursion — see

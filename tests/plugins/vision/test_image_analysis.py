@@ -28,15 +28,12 @@ def _sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 # A clean, unambiguous 10x20x30 box, spread across the standard 3-view
-# triple with every number distinct -- analyze_reference_design's bounding
-# box is now computed FROM this data (_compute_deterministic_bbox), not
-# from the mocked VLM response, so any test that expects ok: True needs a
-# real, non-degenerate OCR mock reaching it, same as production would.
+# triple with every number distinct -- analyze_reference_design cross-checks
+# the resolved part's extents against it (_compute_deterministic_bbox).
 #   FRONT ∩ TOP   = {10.0} -> x=10.0
 #   FRONT ∩ RIGHT = {30.0} -> z=30.0
 #   TOP   ∩ RIGHT = {20.0} -> y=20.0
 _DEFAULT_OCR_MOCK = {"FRONT": ["10.0", "30.0"], "TOP": ["10.0", "20.0"], "RIGHT": ["20.0", "30.0"]}
-_DEFAULT_OCR_BBOX = {"x": 10.0, "y": 20.0, "z": 30.0}
 
 
 @pytest.fixture(autouse=True)
@@ -105,11 +102,8 @@ def _write_png(sandbox: Path, name: str) -> None:
 
 class _FakeSequentialProvider:
     """Like _FakeModelProvider, but returns one canned response per call IN
-    ORDER rather than the same description every time. analyze_reference_design
-    makes two DIFFERENT complete_vision calls (pass 1's primitives prompt,
-    then pass 2's relationships/joints prompt) within a single invocation,
-    each expecting its own distinct JSON schema back — a single fixed
-    description can't stand in for both.
+    ORDER rather than the same description every time: analyze_reference_design
+    makes a second, repair call when the schema rejects the first answer.
     """
 
     instances: list["_FakeSequentialProvider"] = []
@@ -271,226 +265,179 @@ def test_candidate_providers_defaults_to_ollama_only_when_cloud_fallback_disable
 # analyze_reference_design — two-pass CSG extraction + numerical-integrity gate
 # --------------------------------------------------------------------------
 
-_PASS_1_OK = json.dumps(
-    {"primitives": [{"id": "p1", "type": "box", "dimensions": {"length": 100.0, "width": 50.0, "height": 25.0}}]}
-)
-_PASS_2_OK = json.dumps({"relationships": [], "joints": []})
+# A sketch graph as a vision model would report it: topology, relations and
+# the printed text of each dimension. No coordinate, no derived number.
+_GRAPH = {
+    "base": {"kind": "plate", "name": "Bracket"},
+    "features": [{"id": "bore", "kind": "hole"}],
+    "callouts": [
+        {"target": "base.length", "text": "10"},
+        {"target": "base.width", "text": "20"},
+        {"target": "base.thickness", "text": "30"},
+        {"target": "bore.diameter", "text": "Ø4"},
+    ],
+}
+_GRAPH_OK = json.dumps(_GRAPH)
 
 
-def test_analyze_reference_design_two_pass_success(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_analyze_reference_design_returns_the_graph_and_the_code_resolution(
+    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
+    _mock_sequential_provider(monkeypatch, responses=[_GRAPH_OK])
 
     result = image_analysis.analyze_reference_design(["front.png"])
 
     assert result["ok"] is True
-    # Bounding box comes from OCR (_DEFAULT_OCR_MOCK via _mock_ocr), not from
-    # the mocked pass 1 response -- see _compute_deterministic_bbox.
-    assert result["blueprint"]["bounding_box"] == _DEFAULT_OCR_BBOX
-    assert len(result["blueprint"]["primitives"]) == 1
-    assert result["blueprint"]["relationships"] == []
-    assert result["blueprint"]["joints"] == []
-    # Two distinct calls (one per pass), same single-image payload both times.
-    assert len(_FakeSequentialProvider.instances[0].calls) == 2
+    assert result["sketch"]["base"]["kind"] == "plate"
+    resolution = result["resolution"]
+    assert resolution["ok"] is True and resolution["clarifications"] == []
+    assert resolution["parameters"]["bore.diameter"] == 4.0
+    assert resolution["positions"]["bore"] == [[5.0, 10.0, 30.0]]  # centred by code, not read
+    assert "steps" not in resolution  # the model never sees tool calls to retype
+    assert "build_part_from_sketch" in result["next"]
+    # One extraction pass; the OCR cross-check agrees with 10 x 20 x 30.
+    assert len(_FakeSequentialProvider.instances[0].calls) == 1
+    assert not any("OCR" in n for n in resolution["notes"])
 
 
-def test_analyze_reference_design_degenerate_bounding_box_rejected(
+def test_analyze_reference_design_surfaces_clarifications_instead_of_guessing(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bounding box is computed from OCR, not asked of the VLM at all
-    (see _CSG_PASS1_PROMPT's own comment on why) -- so what makes it
-    degenerate now is OCR finding nothing usable, not a hallucinated
-    pass-1 field. Overrides the autouse _mock_ocr default specifically to
-    exercise that path.
-    """
-    monkeypatch.setattr(image_analysis, "extract_blueprint_dimensions", lambda file_paths: {})
+    graph = {**_GRAPH, "callouts": [c for c in _GRAPH["callouts"] if c["target"] != "base.width"]}
     _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
+    _mock_sequential_provider(monkeypatch, responses=[json.dumps(graph)])
+
+    result = image_analysis.analyze_reference_design(["front.png"])
+
+    assert result["ok"] is True and result["resolution"]["ok"] is False
+    assert result["resolution"]["clarifications"][0]["target"] == "base.width"
+    assert "Ask the user" in result["next"]
+
+
+def test_analyze_reference_design_flags_an_ocr_disagreement(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = json.loads(_GRAPH_OK)
+    graph["callouts"][0]["text"] = "12"  # OCR of the three views says 10
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[json.dumps(graph)])
+
+    result = image_analysis.analyze_reference_design(["front.png"])
+
+    assert any("OCR of the three views suggests 10 × 20 × 30" in n for n in result["resolution"]["notes"])
+
+
+@pytest.mark.parametrize("bad", [
+    {**_GRAPH, "features": [{"id": "bore", "kind": "hole", "x": 5, "y": 10}]},  # a coordinate
+    {**_GRAPH, "script": "import FreeCAD"},
+    {"primitives": [{"id": "p1", "type": "box"}]},  # the old CSG blueprint shape
+])
+def test_a_rejected_graph_gets_one_repair_pass_with_the_schema_errors(
+    bad: dict[str, Any], _sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[json.dumps(bad), _GRAPH_OK])
+
+    result = image_analysis.analyze_reference_design(["front.png"])
+
+    assert result["ok"] is True
+    calls = _FakeSequentialProvider.instances[0].calls
+    assert len(calls) == 2 and "rejected by the schema" in calls[1]["prompt"]
+
+
+def test_a_graph_rejected_twice_fails_cleanly(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = json.dumps({**_GRAPH, "callouts": [{"target": "base.length", "text": "about ten"}]})
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[bad, bad])
 
     result = image_analysis.analyze_reference_design(["front.png"])
 
     assert result["ok"] is False
-    assert "Degenerate bounding box" in result["error"]
-    # The (rejected) blueprint is still surfaced for debugging, not swallowed.
-    assert result["blueprint"]["bounding_box"] == {"x": 0.0, "y": 0.0, "z": 0.0}
+    assert "rejected twice" in result["error"] and "not a dimension callout" in result["error"]
 
 
-def test_analyze_reference_design_degenerate_primitive_dimensions_rejected(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pass_1_degenerate = json.dumps(
-        {"primitives": [{"id": "p1", "type": "box", "dimensions": {"length": 0.0, "width": 0.0, "height": 0.0}}]}
-    )
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[pass_1_degenerate, _PASS_2_OK])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert "Degenerate primitive dimensions" in result["error"]
-    assert "p1" in result["error"]
-
-
-def test_analyze_reference_design_no_primitives_rejected(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pass_1_empty = json.dumps({"primitives": []})
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[pass_1_empty, _PASS_2_OK])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert result["error"] == "No primitives extracted"
-
-
-def test_analyze_reference_design_dangling_relationship_reference_rejected(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pass_2_dangling = json.dumps(
-        {"relationships": [{"parent_id": "p1", "child_id": "p99", "attachment_type": "face_to_face"}], "joints": []}
-    )
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, pass_2_dangling])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert "Dangling relationship reference" in result["error"]
-
-
-def test_analyze_reference_design_dangling_joint_reference_rejected(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pass_2_dangling = json.dumps(
-        {"relationships": [], "joints": [{"parent_id": "p1", "child_id": "p99", "type": "fixed"}]}
-    )
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, pass_2_dangling])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert "Dangling joint reference" in result["error"]
-
-
-def test_analyze_reference_design_pass_1_json_decode_failure(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_analyze_reference_design_json_decode_failure(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _write_png(_sandbox, "front.png")
     _mock_sequential_provider(monkeypatch, responses=["this is not json"])
 
     result = image_analysis.analyze_reference_design(["front.png"])
 
     assert result["ok"] is False
-    assert "pass 1" in result["error"]
+    assert "no JSON" in result["error"]
     assert any("JSON decode failed" in attempt for attempt in result["attempts"])
-
-
-def test_analyze_reference_design_pass_2_json_decode_failure(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, "still not json"])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert "pass 2" in result["error"]
-    assert result["primitives"] == json.loads(_PASS_1_OK)
 
 
 def test_analyze_reference_design_strips_markdown_code_fence(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fenced_pass_1 = "```json\n" + _PASS_1_OK + "\n```"
-    fenced_pass_2 = "```\n" + _PASS_2_OK + "\n```"
     _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[fenced_pass_1, fenced_pass_2])
+    _mock_sequential_provider(monkeypatch, responses=["```json\n" + _GRAPH_OK + "\n```"])
 
     result = image_analysis.analyze_reference_design(["front.png"])
 
-    assert result["ok"] is True
-    assert result["blueprint"]["bounding_box"] == _DEFAULT_OCR_BBOX
+    assert result["ok"] is True and result["resolution"]["ok"] is True
 
 
-def test_analyze_reference_design_threads_ocr_dimensions_into_pass_1_prompt(
+def test_analyze_reference_design_threads_ocr_text_and_the_field_guide_into_the_prompt(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_png(_sandbox, "front.png")
     monkeypatch.setattr(
         image_analysis, "extract_blueprint_dimensions", lambda file_paths: {"FRONT": ["60.0", "50.0"]}
     )
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
+    _mock_sequential_provider(monkeypatch, responses=[_GRAPH_OK])
+
+    image_analysis.analyze_reference_design(["front.png"])
+
+    prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
+    assert "HARD DIMENSIONAL CONSTRAINTS" in prompt and "FRONT VIEW" in prompt
+    assert "60.0" in prompt and "50.0" in prompt
+    assert "Never compute, convert, add or estimate a number" in prompt
+    assert "flange diameter, thickness, bore_diameter" in prompt  # the field guide, from the schema
+
+
+def test_analyze_reference_design_without_ocr_still_reads_the_sketch(
+    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No legible printed text: the prompt says not to guess, and the
+    resolution rests on the callouts the model transcribed."""
+    monkeypatch.setattr(image_analysis, "extract_blueprint_dimensions", lambda file_paths: {})
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[_GRAPH_OK])
 
     result = image_analysis.analyze_reference_design(["front.png"])
 
     assert result["ok"] is True
-    pass_1_prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
-    assert "HARD DIMENSIONAL CONSTRAINTS" in pass_1_prompt
-    assert "FRONT VIEW" in pass_1_prompt
-    assert "60.0" in pass_1_prompt
-    assert "50.0" in pass_1_prompt
-
-
-def test_analyze_reference_design_falls_back_when_no_ocr_dimensions_found(
-    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With no OCR data at all, pass 1's prompt correctly falls back to the
-    original guidance text -- but the run itself now correctly ends in
-    ok: False too, not True: the bounding box is computed FROM that same
-    OCR data (_compute_deterministic_bbox), so no OCR data unavoidably
-    means a degenerate {0,0,0} box. This is a deliberate consequence of no
-    longer trusting the VLM's own bounding-box guess at all, not a bug --
-    a drawing with no legible printed dimensions genuinely can't produce a
-    numerically-grounded blueprint under this design.
-    """
-    monkeypatch.setattr(image_analysis, "extract_blueprint_dimensions", lambda file_paths: {})
-    _write_png(_sandbox, "front.png")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
-
-    result = image_analysis.analyze_reference_design(["front.png"])
-
-    assert result["ok"] is False
-    assert "Degenerate bounding box" in result["error"]
-    pass_1_prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
-    assert "HARD DIMENSIONAL CONSTRAINTS" not in pass_1_prompt
-    assert "do not attempt to guess exact millimeter tolerances" in pass_1_prompt.lower()
+    prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
+    assert "HARD DIMENSIONAL CONSTRAINTS" not in prompt
+    assert "do not attempt to guess exact millimeter tolerances" in prompt.lower()
 
 
 def test_analyze_reference_design_ignores_view_with_no_dimensions_found(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A view whose OCR list came back empty (e.g. no legible text on that
-    one file) must not produce an empty "- VIEW dimensions: " line -- that
-    would tell the VLM a view has zero-length dimensions, which is exactly
-    the kind of degenerate-looking hint _validate_numerical_integrity
-    exists to catch further downstream, not something worth injecting into
-    the prompt in the first place.
-    """
+    """A view whose OCR list came back empty must not produce an empty
+    "- VIEW dimensions: " line in the prompt."""
     _write_png(_sandbox, "front.png")
     monkeypatch.setattr(
         image_analysis,
         "extract_blueprint_dimensions",
         lambda file_paths: {"FRONT": ["60.0"], "TOP": []},
     )
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
+    _mock_sequential_provider(monkeypatch, responses=[_GRAPH_OK])
 
     image_analysis.analyze_reference_design(["front.png"])
 
-    pass_1_prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
-    assert "FRONT VIEW" in pass_1_prompt
-    assert "TOP VIEW" not in pass_1_prompt
+    prompt = _FakeSequentialProvider.instances[0].calls[0]["prompt"]
+    assert "FRONT VIEW" in prompt
+    assert "TOP VIEW" not in prompt
 
 
 def test_analyze_reference_design_reports_ocr_view_collision_as_clean_failure(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """extract_blueprint_dimensions raises ValueError on a cross-file view
-    label collision (see ocr_grounding.py) -- analyze_reference_design must
-    catch it and return {"ok": False, "error": ...} like every other
-    failure path here, not let it escape and crash the ReAct dispatch. This
-    module's own docstring promises "read-only, never raises" same as
-    analyze_workspace_image.
-    """
+    label collision (see ocr_grounding.py); analyze_reference_design returns
+    it as an error instead of crashing the ReAct dispatch."""
     _write_png(_sandbox, "front_wide.png")
     _write_png(_sandbox, "front_closeup.png")
 
@@ -498,10 +445,7 @@ def test_analyze_reference_design_reports_ocr_view_collision_as_clean_failure(
         raise ValueError("Multiple reference images resolved to the same view 'FRONT'")
 
     monkeypatch.setattr(image_analysis, "extract_blueprint_dimensions", raise_collision)
-    # _stitch_images runs (and would choke on _write_png's fake, non-decodable
-    # PNG bytes) BEFORE the OCR step this test actually cares about -- mocked
-    # out for the same reason test_analyze_reference_design_multi_view_uses_
-    # stitched_composite already does.
+    # _stitch_images would choke on _write_png's fake PNG bytes first.
     monkeypatch.setattr(image_analysis, "_stitch_images", lambda paths: "STITCHED_COMPOSITE_B64")
 
     result = image_analysis.analyze_reference_design(["front_wide.png", "front_closeup.png"])
@@ -513,24 +457,19 @@ def test_analyze_reference_design_reports_ocr_view_collision_as_clean_failure(
 def test_analyze_reference_design_multi_view_uses_stitched_composite(
     _sandbox: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """3 file_paths must go through _stitch_images (real Pillow decoding is
-    exercised separately/not here — this only proves analyze_reference_design
-    dispatches to it and reuses its single composite for BOTH passes,
-    instead of passing 3 separate image_url blocks the way the pre-fix code
-    did (see this module's own _stitch_images docstring for why that broke).
-    """
+    """3 file_paths go through _stitch_images, one composite image, not 3
+    image_url blocks (see _stitch_images's docstring for why)."""
     _write_png(_sandbox, "front.png")
     _write_png(_sandbox, "top.png")
     _write_png(_sandbox, "right.png")
     monkeypatch.setattr(image_analysis, "_stitch_images", lambda paths: "STITCHED_COMPOSITE_B64")
-    _mock_sequential_provider(monkeypatch, responses=[_PASS_1_OK, _PASS_2_OK])
+    _mock_sequential_provider(monkeypatch, responses=[_GRAPH_OK])
 
     result = image_analysis.analyze_reference_design(["front.png", "top.png", "right.png"])
 
     assert result["ok"] is True
     calls = _FakeSequentialProvider.instances[0].calls
-    assert len(calls) == 2
-    assert all(c["mime_type"] == "image/png" for c in calls)
+    assert len(calls) == 1 and calls[0]["mime_type"] == "image/png"
 
 
 def test_analyze_reference_design_rejects_missing_file() -> None:

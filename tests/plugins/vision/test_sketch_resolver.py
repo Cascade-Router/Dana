@@ -345,3 +345,13 @@ def test_callout_text_is_parsed_by_code() -> None:
     assert parse_callout('1/4"') == {"count": None, "symbol": None, "number": 0.25, "unit": "in"}
     assert parse_callout("M4")["symbol"] == "M"
     assert parse_callout("about sixty") is None
+
+
+def test_one_round_of_questions_covers_the_whole_sketch() -> None:
+    """An unresolvable base still lets every feature ask its questions, so
+    the user answers once, not once per layer."""
+    graph = _plate(_CORNER_HOLES, {"id": "round", "kind": "fillet"}, callouts=(_c("holes.diameter", "M4"),))
+    graph["callouts"] = [c for c in graph["callouts"] if c["target"] != "base.width"]
+    result = resolve_sketch(graph)
+    assert _issues(result) == [("base.width", "missing"), ("holes.edge_margin", "missing"), ("round.radius", "missing")]
+    assert result.steps == []

@@ -175,10 +175,19 @@ dropped).
 
 ### Sketch to CAD
 
-`analyze_reference_design` returns an OCR-grounded JSON blueprint; the
-model builds it with ordinary `create_freecad_*` calls, so the result is in
-the call log, editable in the Parameters tab (a misread dimension is fixed
-for 0 tokens) and exportable as a macro like any other build.
+`analyze_reference_design` reads a sketch into a Sketch Constraint Graph
+(`dana/plugins/vision/sketch_constraints.py`): the base body, its features,
+their qualitative placement and each printed dimension's text. The vision
+model reports no coordinate or derived number; the schema refuses one.
+`sketch_resolver.resolve_sketch` computes every number (units, ISO 273
+clearance holes for M-threads, pattern positions, edge-margin and wall
+checks) or returns clarification questions instead of guessing.
+`build_part_from_sketch` then runs the resolved boxes, cylinders, cuts and
+edge operations as ordinary recorded calls, so the part is in the call log,
+editable with `update_cad_parameters` or the Parameters tab (a misread
+dimension is fixed for 0 tokens) and exportable as a macro. Never retype a
+sketch's numbers into other tools; pass the user's answers to its questions
+as `answers={"<target>": "<dimension>"}`.
 
 ## Session persistence
 

@@ -1875,7 +1875,7 @@
               "type": "array",
               "items_type": "string",
               "required": false,
-              "description_en": "Exact tool_id(s) this task calls, copied character-for-character (unknown ids are dropped). FreeCAD ids: create_freecad_box, create_freecad_cylinder, create_freecad_sketch, create_freecad_pad, create_freecad_pocket, create_freecad_sweep, create_freecad_polar_pattern, create_freecad_assembly, add_parts_to_assembly, position_assembly_part, create_freecad_helix, perform_freecad_boolean, perform_freecad_edge_operation, modify_freecad_parameter, get_freecad_bounding_box, export_freecad_model, insert_standard_part, import_and_solidify_mesh, create_freecad_feature_on_face, query_topology, validate_assembly_collisions, generate_assembly_bom, check_printability, generate_2d_blueprint; analyze_reference_design reads a sketch or drawing into a blueprint. create_freecad_assembly only makes the container: declare add_parts_to_assembly/position_assembly_part too when the task adds or places parts. Omit for a step with no fixed tool."
+              "description_en": "Exact tool_id(s) this task calls, copied character-for-character (unknown ids are dropped). FreeCAD ids: create_freecad_box, create_freecad_cylinder, create_freecad_sketch, create_freecad_pad, create_freecad_pocket, create_freecad_sweep, create_freecad_polar_pattern, create_freecad_assembly, add_parts_to_assembly, position_assembly_part, create_freecad_helix, perform_freecad_boolean, perform_freecad_edge_operation, modify_freecad_parameter, get_freecad_bounding_box, export_freecad_model, insert_standard_part, import_and_solidify_mesh, create_freecad_feature_on_face, query_topology, validate_assembly_collisions, generate_assembly_bom, check_printability, generate_2d_blueprint; Sketch: analyze_reference_design, build_part_from_sketch. create_freecad_assembly only makes the container: declare add_parts_to_assembly/position_assembly_part too when the task adds or places parts. Omit for a step with no fixed tool."
             }
           ],
           "required": true,
@@ -2278,7 +2278,7 @@
     {
       "id": "analyze_reference_design",
       "read_only": true,
-      "description_en": "Analyzes one or more user-uploaded reference images already saved in Dana's sandboxed agent workspace and extracts a strict CSG blueprint as JSON: {bounding_box:{x,y,z} mm, primitives:[{id,type:box|cylinder|sphere,dimensions}], relationships:[{parent_id,child_id,attachment_type}], joints:[{parent_id,child_id,type,axis}]}. bounding_box and any OCR-matched dimensions are exact deterministic values, not VLM guesses. Pass multiple file_paths when the user supplied more than one orthographic view (e.g. front/top/side) of the same part — a single image is depth-ambiguous; name files with a view keyword (front/top/right/etc.) for best results. ALWAYS run this first when a user asks to CAD an object from a picture, then feed the returned blueprint directly into create_plan. Requires the 'vision_tools' capability domain to be loaded first via load_capability. Only .png/.jpg/.jpeg images are supported. Read-only.",
+      "description_en": "Reads uploaded sketch or drawing images into a sketch of the part, with every dimension computed by code. Returns the base body, its features, each printed dimension as read, and the resolver's exact parameters, positions and any clarification questions; it never returns tool calls to retype. Pass every orthographic view of the same part (front/top/side) in one call; name files with a view keyword for best results. Then call build_part_from_sketch. Requires the 'vision_tools' capability domain. Only .png/.jpg/.jpeg images are supported. Read-only.",
       "parameters": [
         {
           "name": "file_paths",
@@ -2286,6 +2286,18 @@
           "items_type": "string",
           "required": true,
           "description_en": "Paths to the uploaded reference image(s), relative to the sandbox root. Pass every orthographic view of the same part in one call (e.g. ['front_view.jpg', 'top_view.jpg', 'right_view.jpg'])."
+        }
+      ]
+    },
+    {
+      "id": "build_part_from_sketch",
+      "description_en": "Builds the part the last analyze_reference_design call read, with every number computed by code; never retype the sketch's numbers into other tools. Runs the resolved boxes, cylinders, cuts and edge operations as ordinary calls, so the result is editable with update_cad_parameters. If the sketch has clarification questions, ask the user and pass their replies as answers.",
+      "parameters": [
+        {
+          "name": "answers",
+          "type": "object",
+          "required": false,
+          "description_en": "Only the user's replies to the clarification questions, as {\"<target>\": \"<dimension as the user gave it>\"}, e.g. {\"holes.edge_margin\": \"8\"}."
         }
       ]
     },

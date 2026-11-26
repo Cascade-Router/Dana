@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextvars
 import copy
 import inspect
 import json
@@ -70,6 +71,8 @@ from dana.plugins.planning.task_board import insert_task as _tb_insert_task
 from dana.plugins.planning.task_board import mark_task_completed as _tb_mark_task_completed
 from dana.plugins.plugin_manager import discover_plugin_dirs, load_all_plugins
 from dana.plugins.vision.image_analysis import analyze_reference_design as _vision_analyze_reference_design
+from dana.plugins.vision.image_analysis import resolution_summary as _vision_resolution_summary
+from dana.plugins.vision.image_analysis import resolve_sketch_graph as _vision_resolve_sketch_graph
 from dana.plugins.vision.image_analysis import analyze_workspace_image as _vision_analyze_workspace_image
 from dana.plugins.web.research import read_webpage as _web_read_webpage
 from dana.plugins.web.research import search_web as _web_search_web
@@ -1814,10 +1817,15 @@ def _tool_analyze_workspace_image(
     )
 
 
-# Visual-to-CSG compiler — same sandboxed-image plumbing as
-# analyze_workspace_image above (including the BYOK api_keys threading via
-# _TOOLS_NEEDING_API_KEYS below), but a fixed blueprint prompt instead of an
-# open-ended query. See dana.plugins.vision.image_analysis's own docstring.
+# Sketch to CAD, split in two: analyze_reference_design reads a sketch into
+# a Sketch Constraint Graph (perception only) and the resolver computes every
+# number; build_part_from_sketch then runs the resolved calls. The graph is
+# kept per session so the build never depends on the model retyping it.
+_SKETCH_GRAPH_REGISTRY: dict[str, dict[str, Any]] = {}
+
+SKETCH_BUILD_TOOL_ID = "build_part_from_sketch"
+
+
 def _tool_analyze_reference_design(
     args: dict[str, Any], _engine: Any, _cp: Any, *, api_keys: dict[str, str] | None = None
 ) -> dict[str, Any]:
@@ -1826,24 +1834,27 @@ def _tool_analyze_reference_design(
     result = _vision_analyze_reference_design(file_paths, api_keys=api_keys)
     # Only a VLM-unreachable failure (every candidate provider raised or
     # returned junk — e.g. no local Ollama, or qwen2.5vl:7b never pulled)
-    # carries "attempts"; a bad path or a degenerate blueprint does not, and
+    # carries "attempts"; a bad path or a rejected sketch graph does not, and
     # must keep failing loudly even with the fallback on.
     if not result.get("ok") and "attempts" in result and _vision_mock_fallback_enabled():
-        return _mocked_reference_design(file_paths, result)
+        result = _mocked_reference_design(file_paths, result)
+    if result.get("ok") and isinstance(result.get("sketch"), dict):
+        _SKETCH_GRAPH_REGISTRY[get_session_id()] = result["sketch"]
     return result
 
 
-# Off by default: a mocked blueprint is fabricated geometry, so the normal
-# path reports the VLM failure honestly. DANA_VISION_MOCK_FALLBACK=1 is for
-# demos/CI on machines with no GPU or vision model — the Multimodal-to-CAD
+# Off by default: a mocked sketch is fabricated geometry, so the normal path
+# reports the VLM failure honestly. DANA_VISION_MOCK_FALLBACK=1 is for
+# demos/CI on machines with no GPU or vision model — the sketch-to-CAD
 # pipeline then still runs end to end on a clearly-flagged placeholder.
-_MOCK_REFERENCE_BLUEPRINT: dict[str, Any] = {
-    "bounding_box": {"x": 60.0, "y": 40.0, "z": 5.0},
-    "primitives": [
-        {"id": "base_plate", "type": "box", "dimensions": {"length": 60.0, "width": 40.0, "height": 5.0}},
+_MOCK_SKETCH: dict[str, Any] = {
+    "base": {"kind": "plate", "name": "Plate"},
+    "features": [],
+    "callouts": [
+        {"target": "base.length", "text": "60"},
+        {"target": "base.width", "text": "40"},
+        {"target": "base.thickness", "text": "5"},
     ],
-    "relationships": [],
-    "joints": [],
 }
 
 
@@ -1852,17 +1863,118 @@ def _vision_mock_fallback_enabled() -> bool:
 
 
 def _mocked_reference_design(file_paths: list[str], failure: dict[str, Any]) -> dict[str, Any]:
+    sketch = json.loads(json.dumps(_MOCK_SKETCH))
+    resolution, _error = _vision_resolve_sketch_graph(sketch)
     return {
         "ok": True,
         "mocked": True,
         "paths": file_paths,
-        "blueprint": json.loads(json.dumps(_MOCK_REFERENCE_BLUEPRINT)),
+        "sketch": sketch,
+        "resolution": _vision_resolution_summary(resolution) if resolution else None,
         "warning": (
-            "No vision model was reachable, so this is a PLACEHOLDER blueprint (a 60x40x5 mm plate), "
+            "No vision model was reachable, so this is a PLACEHOLDER sketch (a 60x40x5 mm plate), "
             "not geometry read from the image. Tell the user before building from it."
         ),
         "vision_error": failure.get("error"),
         "attempts": failure.get("attempts"),
+    }
+
+
+# Set while build_part_from_sketch runs its resolved calls: each one is
+# dispatched and recorded like any other call (so rebuilds, the state block
+# and macro export see ordinary geometry), but the plan advances once, for
+# the build itself, not once per box or cylinder.
+_PLAN_FSM_SUSPENDED: contextvars.ContextVar[bool] = contextvars.ContextVar("dana_plan_fsm_suspended", default=False)
+
+
+def _asks_for_sketch_answers(messages: list[dict[str, Any]], reply: str) -> bool:
+    """The last tool result was a sketch build waiting on the user's answers
+    and ``reply`` asks for them: a real question, not a premature exit."""
+    last_tool = next((m for m in reversed(messages) if m.get("role") == "tool"), None)
+    content = str((last_tool or {}).get("content") or "")
+    return "?" in (reply or "") and SKETCH_BUILD_TOOL_ID in content and "answer(s)" in content
+
+
+def _substitute_step_names(value: Any, names: dict[str, str]) -> Any:
+    """Replaces ``"$<step index>"`` (a result the resolver could not name in
+    advance: an edge operation's) with the name the engine gave it."""
+    if isinstance(value, str) and value in names:
+        return names[value]
+    if isinstance(value, list):
+        return [_substitute_step_names(v, names) for v in value]
+    return value
+
+
+def _tool_build_part_from_sketch(
+    args: dict[str, Any], engine: Any, control_plane: Any, *, call_log: CadCallLog | None = None
+) -> dict[str, Any]:
+    """Builds the part the session's last analyze_reference_design read:
+    resolves the stored Sketch Constraint Graph (plus the user's
+    ``answers`` to its clarification questions) and dispatches every
+    resolved call. No number comes from the model."""
+    sid = get_session_id()
+    sketch = _SKETCH_GRAPH_REGISTRY.get(sid)
+    if sketch is None:
+        return {"ok": False, "error": "No sketch has been read in this session: call analyze_reference_design first."}
+    answers = args.get("answers")
+    if isinstance(answers, str):
+        try:
+            answers = json.loads(answers)
+        except json.JSONDecodeError:
+            return {"ok": False, "error": 'answers must be {"<target>": "<dimension text>"}, e.g. {"holes.edge_margin": "8"}'}
+    resolution, error = _vision_resolve_sketch_graph(sketch, answers or None)
+    if resolution is None:
+        return {"ok": False, "error": error}
+    if not resolution.ok:
+        questions = [c.question for c in resolution.clarifications]
+        return {
+            "ok": False,
+            "error": f"The sketch needs {len(questions)} answer(s) before it can be built: " + " ".join(questions),
+            "clarifications": [c.to_dict() for c in resolution.clarifications],
+        }
+    if answers:
+        # The answers become part of the sketch: a later build or rebuild
+        # starts from them.
+        _SKETCH_GRAPH_REGISTRY[sid] = {
+            **sketch,
+            "callouts": [c for c in sketch.get("callouts") or [] if c.get("target") not in answers]
+            + [{"target": str(t), "text": str(v), "confidence": "high"} for t, v in answers.items()],
+        }
+    names: dict[str, str] = {}
+    last: dict[str, Any] = {}
+    token = _PLAN_FSM_SUSPENDED.set(True)
+    try:
+        for index, step in enumerate(resolution.steps):
+            arguments = {k: _substitute_step_names(v, names) for k, v in step["arguments"].items()}
+            result = dispatch_tool_call(ToolCall(step["tool_id"], arguments), engine, control_plane, call_log=call_log)
+            if not result.ok:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Step {index + 1} of {len(resolution.steps)} ({step['tool_id']}) failed: {result.message}. "
+                        "The sketch's numbers were computed by code; this is an engine-side failure."
+                    ),
+                    "built_so_far": sorted({n for n in names.values() if n}),
+                }
+            last = result.payload if isinstance(result.payload, dict) else {}
+            names[f"${index}"] = str(last.get("name") or "")
+    finally:
+        _PLAN_FSM_SUSPENDED.reset(token)
+    summary = _vision_resolution_summary(resolution)
+    return {
+        "ok": True,
+        "name": last.get("name"),
+        "type": last.get("type"),
+        "path": last.get("path"),
+        "bounding_box": last.get("bounding_box"),
+        "calls": len(resolution.steps),
+        "parameters": summary["parameters"],
+        "positions": summary["positions"],
+        "notes": summary["notes"],
+        "message": (
+            f"Built {last.get('name')} from the sketch in {len(resolution.steps)} calls. Its dimensions are "
+            "editable with update_cad_parameters, like any other part."
+        ),
     }
 
 
@@ -4198,6 +4310,7 @@ _RESTRICTED_GEOMETRY_TOOLS = frozenset(
         "batch_pattern_array",
         "insert_standard_part",
         "import_and_solidify_mesh",
+        SKETCH_BUILD_TOOL_ID,
     }
 )
 
@@ -5685,6 +5798,7 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any], Any, Any], dict[str, Any]]] =
     "read_webpage": _tool_read_webpage,
     "analyze_workspace_image": _tool_analyze_workspace_image,
     "analyze_reference_design": _tool_analyze_reference_design,
+    SKETCH_BUILD_TOOL_ID: _tool_build_part_from_sketch,
     "analyze_desktop_screen": _tool_analyze_desktop_screen,
     "query_engineering_standard": _tool_query_engineering_standard,
     "take_canvas_screenshot": _tool_take_canvas_screenshot,
@@ -6316,7 +6430,9 @@ _WEB_TOOLS_TOOL_IDS = frozenset({"search_web", "read_webpage"})
 # (execute_vision_analysis — in no domain at all after the regex dispatcher
 # that used to trigger it was removed, so the agent could never call it).
 # Read-only inspection; all declare "read_only": true in tools.json.
-_VISION_TOOLS_TOOL_IDS = frozenset({"analyze_workspace_image", "analyze_reference_design", "execute_vision_analysis"})
+_VISION_TOOLS_TOOL_IDS = frozenset(
+    {"analyze_workspace_image", "analyze_reference_design", SKETCH_BUILD_TOOL_ID, "execute_vision_analysis"}
+)
 
 # Physical hardware (dana.plugins.hardware): slice a model, start a real
 # print (dispatch_to_printer — see ALWAYS_PROMPT_TOOL_IDS), and stop one
@@ -7184,8 +7300,9 @@ picture, immediately call `load_capability(domain="vision_tools")`, then \
 `analyze_reference_design` with `file_paths` set to ALL uploaded views of \
 that object (e.g. front/top/side orthographic projections, if more than \
 one was provided) — never `take_canvas_screenshot` or \
-`analyze_workspace_image`, which don't produce the CSG blueprint needed \
-here. Feed the returned blueprint straight into `create_plan`.
+`analyze_workspace_image`. Code computes every number from the sketch: \
+build it with `build_part_from_sketch` and never retype its numbers into \
+other tools. If it lists clarification questions, ask the user first.
 - If step 4's `run_verification_command` errors, do NOT stop — call \
 `execute_code_task` again with the exact traceback in `task_description` \
 (same `test_command`), then re-verify. Repeat until it passes. Stop only on \
@@ -9347,7 +9464,11 @@ async def next_react_turn(
                         empty_completion_retried=True,
                         on_delta=on_delta,
                     )
-        elif not final_exit_retried and _get_fsm_state(session_id) == "executing":
+        elif (
+            not final_exit_retried
+            and _get_fsm_state(session_id) == "executing"
+            and not _asks_for_sketch_answers(messages, final_content)
+        ):
             # Premature Conversational Exit: a real, non-empty "final"
             # answer (e.g. "I don't have the capability to do that") is NOT
             # a stall the way an empty completion is -- the model clearly
@@ -9857,7 +9978,7 @@ _TOOLS_NEEDING_MOUNTS = frozenset(
 # handler needs directly (every other tool reads only its own `args` plus
 # the shared `engine`/`control_plane`). Same narrow-allowlist pattern as
 # _TOOLS_NEEDING_API_KEYS/_TOOLS_NEEDING_MOUNTS above.
-_TOOLS_NEEDING_CALL_LOG = frozenset({"compile_plan_as_skill", "create_freecad_pocket"})
+_TOOLS_NEEDING_CALL_LOG = frozenset({"compile_plan_as_skill", "create_freecad_pocket", SKETCH_BUILD_TOOL_ID})
 
 
 def dispatch_tool_call(
@@ -10135,7 +10256,7 @@ def dispatch_tool_call(
         if skill_traceback:
             payload["traceback"] = skill_traceback
         message = digested["reason"]
-        if call.tool_id not in _CORE_TOOL_IDS:  # Universal FSM Enforcement — see the gate above
+        if call.tool_id not in _CORE_TOOL_IDS and not _PLAN_FSM_SUSPENDED.get():  # Universal FSM Enforcement
             # Wrong-Tool Escape Hatch note (see _advance_fsm_on_dispatch's
             # own comment) surfaces only after repeated failures, so it must
             # reach the model the SAME way the success-path fsm_note already
@@ -10172,14 +10293,15 @@ def dispatch_tool_call(
         if topology_warning and isinstance(payload, dict) and payload.get("ok", True):
             existing = payload.get("message")
             payload["message"] = f"{existing} {topology_warning}".strip() if existing else topology_warning
-        if call.tool_id not in _CORE_TOOL_IDS and isinstance(payload, dict):  # Universal FSM Enforcement
+        if call.tool_id not in _CORE_TOOL_IDS and isinstance(payload, dict) and not _PLAN_FSM_SUSPENDED.get():
             _bump_plan_gate_counter(call.tool_id)  # Fail-Safe Plan Gate — see _PLAN_GATE_REGISTRY's own comment
             fsm_note = _advance_fsm_on_dispatch(call.tool_id, ok=True)
             if fsm_note:
                 existing = payload.get("message")
                 payload["message"] = f"{existing} {fsm_note}".strip() if existing else fsm_note
     telemetry.log_tool_result(call.tool_id, ok, payload=payload, message=message, duration_ms=duration_ms)
-    if call_log is not None:
+    if call_log is not None and call.tool_id != SKETCH_BUILD_TOOL_ID:
+        # The sketch build is left out: each call it ran is recorded itself.
         # resolved_arguments, not call.arguments: the "Show Your Work" export
         # should record what actually ran (post Silent-Override redirect),
         # not a stale pre-redirect name that never touched the CAD engine.
