@@ -1,6 +1,6 @@
 # Dānā: An Agentic CAD & Manufacturing Engineer
 
-**Repository:** `dana` · **Status:** 2026-10-30 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
+**Repository:** `dana` · **Status:** 2026-11-26 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
 
 ---
 
@@ -127,7 +127,7 @@ After the fixes, three consecutive runs built the correct 11,500.57 mm³ solid i
 
 ### 5.3 Live benchmark
 
-One part is an anecdote, so the live checks became a committed benchmark (`scripts/live_check.py`): 12 parts in three tiers. Tier 1 is baseline parts (a plate with a bolt pattern, an L-bracket with a gusset, a flanged spacer, a shaft collar). Tier 2 is multi-feature parts (an enclosure base with standoffs, lip and side cutout, a sensor bracket with countersunk holes and a slot, a cable clamp with a cross channel and fillets, a NEMA 17 plate). Tier 3 is two- and three-turn revisions (thicken an open box's walls and floor by 1.5 mm, re-space two holes while keeping the fillets, add a front-face pocket and then open the bore, go from four bolt holes to six and then thicken the flange). Every turn is scored by code. Every LLM call must stay within the 2,000-token tool budget. The final solids, taken from the session's call log, are measured for sorted extents, volume range, solid count, through-holes (mesh genus), hole diameters, positions and bolt circle in a cross-section, and point probes. The probes catch what volume cannot: a wall thickened on one side only has the same volume as the correct part. Fillets and chamfers, which the mock leaves sharp, are checked in the part's build lineage. STEP and STL exports must be non-empty, and FreeCAD must read the STEP back as valid solids of the same volume. Each case carries a scripted reference solution that pytest plays offline through the real loop; all 12 pass, so every assertion is satisfiable. Routing is pinned to the model under test, with no fallback to another provider. Tools that always ask for approval (model-written FreeCAD scripts) are denied, since nobody is there to approve them.
+One part is an anecdote, so the live checks became a committed benchmark (`scripts/live_check.py`): 12 parts in three tiers. Tier 1 is baseline parts (a plate with a bolt pattern, an L-bracket with a gusset, a flanged spacer, a shaft collar). Tier 2 is multi-feature parts (an enclosure base with standoffs, lip and side cutout, a sensor bracket with countersunk holes and a slot, a cable clamp with a cross channel and fillets, a NEMA 17 plate). Tier 3 is two- and three-turn revisions (thicken an open box's walls and floor by 1.5 mm, re-space two holes while keeping the fillets, add a front-face pocket and then open the bore, go from four bolt holes to six and then thicken the flange). Every turn is scored by code. Every LLM call must stay within the 2,000-token tool budget. The final solids, taken from the session's call log, are measured for sorted extents, volume range, solid count, through-holes (mesh genus), hole diameters, positions and bolt circle in a cross-section, and point probes. The probes catch what volume cannot: a wall thickened on one side only has the same volume as the correct part. Fillets and chamfers, which the mock leaves sharp, are checked in the part's build lineage. STEP and STL exports must be non-empty, and FreeCAD must read the STEP back as valid solids of the same volume. With `--engine freecad` (Phase 15) every call runs on real FreeCAD and the checks run on the real B-rep. Each case carries a scripted reference solution that pytest plays offline through the real loop; all 12 pass, so every assertion is satisfiable. Routing is pinned to the model under test, with no fallback to another provider. Tools that always ask for approval (model-written FreeCAD scripts) are not offered and are refused if called, since nobody is there to approve them (Phase 15; before that they were offered and then denied).
 
 Writing the reference solutions found one more mock defect: `create_freecad_sketch_extrude` never registered its solid, so it could not be fused or measured on the mock (fixed).
 
@@ -188,11 +188,42 @@ Replaying Phase 13's run A explained its t3 failure: the repair cut succeeded, b
 
 Every smoke case has now passed at least once: t3 three times, t1 and t2 once each. The runs on `66b75b7` scored 1/3 and 2/3 and found three more gaps, fixed in `4a1fd2a`: `positions` is the complete list (the model sent u = v = 0 beside four corners and got a fifth hole); a name a standing object already has is refused (FreeCAD would suffix it, the mock overwrote it); and the benchmark's t2 check demanded a chamfer although the model used the real countersink. With one run per case a result swings by a case either way, and the two final runs averaged 1/3, below the 2/3 the brief set for running all 12 cases. What still stops the model: rebuilding from scratch under new names rather than repairing (it used `delete_freecad_object` once in four runs), repeating invented arguments until the 30-step cap, opening with a FreeCAD script (denied unattended), one dropped provider connection, and corner-relative coordinates that happen to lie inside the face.
 
+**Phase 15: real B-rep, and more than one model.** Phases 12–14 measured one weak free model on the mock engine. Phase 15 changed both variables.
+
+*Three leaks closed first.* In an unattended run, the tools that always ask for approval are no longer offered: model-written scripts and printer jobs (109–184 schema tokens each). They used to be advertised and then denied, which ended the turn. If called anyway, they are refused without running. An invented argument now gets one fixed-format line naming the unknown keys and the allowed names; the same invented key twice in a row ends the turn. The benchmark retries a dropped connection, a 5xx or a timeout twice and reports it separately from CAD failures. Peak tool tokens stayed at 1,850, which is the fill target: the tokens the script tool freed go to the next relevant optional tool.
+
+*`--engine freecad`.* Every CAD call runs on headless FreeCAD. After each turn, one more FreeCADCmd call reads the final solids from the session document. Each must be `isValid()`, `isClosed()`, a single solid with non-zero volume. The volume check uses the exact B-rep volume. Holes, probes and genus are measured on a 0.01 mm tessellation of that B-rep. A fillet must exist as cylinder, torus or sphere faces of its radius; a chamfer as oblique planes or cones; a countersink as cones. Exports go through the real engine, and FreeCAD reads the STEP back.
+
+Running the 12 reference solutions on real FreeCAD found three places where the mock had passed what OpenCASCADE refuses (10/12, then 12/12):
+
+- t2's reference chamfered every edge of the part. The mock does not model chamfers, so the volume passed; on the real B-rep the part was 1,300 mm³ too light. The reference now uses the real `countersink_diameter`.
+- A face-feature cut on a non-flat face (the side of a cylinder: the shaft collar's radial set-screw hole) was allowed by the mock and refused by FreeCAD. A cut now starts from the bounding-box plane on both engines; an add still needs a flat face.
+- The cable clamp put its channel 2 mm above the bottom, where its 1 mm fillet met the bottom edge's exactly. OpenCASCADE refuses that geometry. The channel is now centred.
+
+The first model run also found a harness bug: FreeCAD's mesher prints progress without a newline, which hid the B-rep result on multi-solid parts (fixed in `85bc8a0`; those runs failed for loose solids anyway).
+
+*The matrix.* All runs below are on real FreeCAD at $0.00. A paid model was not needed: OpenRouter lists a much larger free tool-calling model.
+
+| Model | Runs | Cases passed | Turns passed | LLM calls per turn | Max tool tokens | Wall-clock per case | Main failure |
+|---|---|---|---|---|---|---|---|
+| `nemotron-3.5-lightning:free` | smoke ×3 | 2/9 (T1 0/3, T2 0/3, T3 2/3) | 5/12 | 20.4 | 1,850 | 178 s | loose solids, then the 30-step cap (5 of 7 failures) |
+| `nemotron-3-ultra-550b-a55b:free` | smoke ×2 | **6/6** | 8/8 | 13.4 | 1,844 | 155 s | none |
+| `nemotron-3-ultra-550b-a55b:free` | all 12, once | **9/12** (T1 3/4, T2 3/4, T3 3/4) | 16/19 | 13.3 | 1,849 | 220 s | see below |
+| `qwen2.5-coder:14b` (local) | not run | | | | | | Ollama's server was not running |
+
+No call went over 2,000 tool tokens (604 calls). One transient provider error was retried; no call was lost to the network. The same Dānā code and kernel score 2/9 or 6/6 on the same three cases depending on the model, so on those cases most of the remaining failure rate belongs to the weak model.
+
+The three failures in the 12-case run:
+
+- **t1 L-bracket (model).** It laid both legs flat in one plane: a 60 × 40 × 5 mm L with a gusset on top, where the brief asked for legs at 90° (extents 30 × 40 × 60).
+- **t2 enclosure (model, with a Dānā share).** It placed the lip on the outer half of the wall and left the side cutout box uncut when it hit the 30-step cap. 13 of its 31 calls were `mark_task_completed`, a no-op because the plan advances automatically: bookkeeping consumed the iteration budget. Over the whole run, 45 of 252 calls were such no-ops.
+- **t3 flange, turn 3 (Dānā, with a model share).** "Make it 12 mm thick; every hole still through" became one `update_cad_parameters` call. It raised the disc, the bore and bolt holes 1–2, but not bolt holes 3–6, leaving 3 through-holes of 7. The ≤200-token state block drops the newest calls' parameters first ("+N more calls"). After turn 2 that hid exactly the holes it missed. The model then reported every hole as updated.
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that, but its results so far are one free model on three cases, seven runs in all; success rates need `--repeat` runs, more models and the local `qwen2.5-coder:14b`. Its geometry comes from the mock engine (FreeCAD only reads the exported STEP back), so fillets and chamfers are checked by lineage, not shape.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases once. The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
