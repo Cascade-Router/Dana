@@ -261,6 +261,17 @@ if {{ step.var }}.Shape.isNull() or _bbox_collapsed_{{ step.index }} or {{ step.
         "(zero volume or a null shape) or produced a collapsed bounding box. Verify the tool "
         "object actually overlaps the base object and isn't identical to it."
     )
+{# Phase 16: a live enclosure fused four lip boxes onto a hollowed box; the
+   MultiFuse came back with isValid() False, was saved as a success, and
+   every later cut failed with "Base shape is not valid" until the step
+   cap. An invalid result fails here instead; the engine restores the
+   document. #}
+if not {{ step.var }}.Shape.isValid():
+    raise RuntimeError(
+        "the " + {{ step.operation|pyrepr }} + " produced an invalid solid (OpenCASCADE isValid() is False), "
+        "usually from faces that only touch or coincide, or operands that overlap each other in thin slivers. "
+        "Make pieces overlap by at least 0.1 mm (or sit clearly apart), or join them one pair at a time."
+    )
 
 {% elif step.kind == "face_profile" %}
 {% include "_face_profile_step.py.jinja2" %}
