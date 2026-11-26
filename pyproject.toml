@@ -52,7 +52,8 @@ min_confidence = 60
 # Called by the framework, never by name: FastAPI routes, pydantic validators.
 ignore_decorators = ["@app.*", "@router.*", "@field_validator", "@model_validator"]
 # Plugin tool functions, called only by name from their manifest.json.
-ignore_names = ["run_full_manufacturing_pipeline"]
+# model_config: read by pydantic from a BaseModel subclass, never by name.
+ignore_names = ["run_full_manufacturing_pipeline", "model_config"]
 
 
 [tool.mypy]
