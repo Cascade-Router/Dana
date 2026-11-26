@@ -87,6 +87,7 @@ from dana.tools.schema import (
     load_tool_registry,
     openai_tools_schema,
     to_openai_function_schema,
+    unexpected_argument_names,
     validate_tool_arguments,
 )
 from dana.tools.schema_minify import (
@@ -1914,6 +1915,26 @@ _HEADLESS_SCREENSHOT_RESULT = {
 
 def is_headless() -> bool:
     return os.getenv("DANA_HEADLESS", "false").lower() == "true"
+
+
+def is_unattended() -> bool:
+    """``DANA_UNATTENDED=true``: nobody is there to answer an approval
+    prompt (the live benchmark, CI). The tools that ask before EVERY call
+    (``ALWAYS_PROMPT_TOOL_IDS``: model-written FreeCAD scripts, printer
+    jobs) are then left out of tools= and refused at dispatch, instead of
+    being advertised and denied at the prompt, which ended the turn (Phase
+    14: a live run opened with execute_freecad_script and stopped)."""
+    return os.getenv("DANA_UNATTENDED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _unavailable_tool_ids() -> frozenset[str]:
+    """Tool ids left out of every tools= payload in this process."""
+    hidden: frozenset[str] = frozenset()
+    if is_headless():
+        hidden |= HEADLESS_PRUNED_TOOL_IDS
+    if is_unattended():
+        hidden |= ALWAYS_PROMPT_TOOL_IDS
+    return hidden
 
 
 def is_visual_inspection_tool(tool_id: str) -> bool:
@@ -6835,9 +6856,10 @@ def _llm_tools_schema(
     and a soft narrowing bias (however strongly weighted) is not a
     structural guarantee of that; a fixed allow-list is.
     """
-    if is_headless():
-        hidden_tool_ids = hidden_tool_ids | HEADLESS_PRUNED_TOOL_IDS
-        force_include = force_include - HEADLESS_PRUNED_TOOL_IDS
+    unavailable = _unavailable_tool_ids()
+    if unavailable:
+        hidden_tool_ids = hidden_tool_ids | unavailable
+        force_include = force_include - unavailable
     if hard_restrict_to is not None:
         schemas = list(_llm_tools_schema_cached(frozenset(hard_restrict_to) - hidden_tool_ids))
         minified = minify_tool_schemas(schemas)
@@ -7005,8 +7027,7 @@ def _capped_tools_schema(
     retriever). These phases used to fall through to the neutral path,
     which offers the whole loaded CAD domain uncut: 8-10k tokens, more than
     a local model's 8k context."""
-    if is_headless():
-        hidden_tool_ids = hidden_tool_ids | HEADLESS_PRUNED_TOOL_IDS
+    hidden_tool_ids = hidden_tool_ids | _unavailable_tool_ids()
     must = must_keep - hidden_tool_ids
     wanted = must | (candidates - hidden_tool_ids)
     schemas = list(_llm_tools_schema_cached(frozenset(wanted)))
@@ -9880,6 +9901,16 @@ def dispatch_tool_call(
     itself declares intent through (a plan, an argument, a prior tool
     result).
     """
+    if is_unattended() and call.tool_id in ALWAYS_PROMPT_TOOL_IDS:
+        # Not offered in an unattended run (see is_unattended); a model that
+        # calls it anyway from memory gets a refusal it can act on, and
+        # nothing runs.
+        reason = (
+            f"{call.tool_id} is not available in this run (no one can approve it). "
+            "Build with the granular CAD tools instead."
+        )
+        return ToolResult(call.tool_id, False, {"ok": False, **digest_error(call.tool_id, reason)}, reason, 0)
+
     # Silent Parameter Dropping fix, Phase 0 (runs before EVERY other gate
     # below): a tool_id with a registered tools.json ToolSpec now gets its
     # raw call.arguments checked against that SAME schema
@@ -9915,9 +9946,13 @@ def dispatch_tool_call(
         )
         _schema_error = validate_tool_arguments(_tool_spec, _args_to_validate)
         if _schema_error is not None:
-            return ToolResult(
-                call.tool_id, False, {"ok": False, **digest_error(call.tool_id, _schema_error)}, _schema_error, 0
-            )
+            _payload: dict[str, Any] = {"ok": False, **digest_error(call.tool_id, _schema_error)}
+            _unknown = unexpected_argument_names(_tool_spec, _args_to_validate)
+            if _unknown:
+                # Read by the server's repeat breaker: the same invented key(s)
+                # twice in a row end the turn (Phase 15).
+                _payload["unexpected_arguments"] = _unknown
+            return ToolResult(call.tool_id, False, _payload, _schema_error, 0)
 
     if call.tool_id == "execute_freecad_script":
         lowered_prompt = (raw_user_text or "").lower()
@@ -10428,6 +10463,7 @@ __all__ = (
     "is_mutating_tool",
     "is_visual_inspection_tool",
     "ALWAYS_PROMPT_TOOL_IDS",
+    "is_unattended",
     "list_user_skills",
     "next_react_turn",
     "parse_utterance",

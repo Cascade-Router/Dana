@@ -182,6 +182,10 @@ def _calls_summary(calls: list[dict[str, Any]], budget: int) -> dict[str, Any]:
         # None when any call's price is unknown (a local model): unknown is not free.
         "cost_usd": None if any(c is None for c in costs) else round(sum(costs), 6),
         "provider_errors": sum(1 for c in calls if c.get("error")),
+        # Transient failures (dropped connection, 5xx, timeout) ridden out by
+        # live_harness.RecordingModel's retry: network, not CAD.
+        "provider_retries": sum(int(c.get("retries") or 0) for c in calls),
+        "provider_transport_failures": sum(1 for c in calls if c.get("error") and c.get("transient")),
     }
 
 
@@ -279,7 +283,9 @@ def render_table(report: dict[str, Any]) -> str:
     lines.append(f"**{s['passed']}/{s['case_runs']} case runs passed** ({tiers}). {s['llm_calls']} LLM calls, "
                  f"{s['calls_over_budget']} over the {report['budget_tool_schema_tokens']:,}-token budget "
                  f"(max {s['max_tool_schema_tokens']}), {s['prompt_tokens']:,} prompt + "
-                 f"{s['completion_tokens']:,} completion tokens, cost {cost}, {s['duration_s']:.0f} s.")
+                 f"{s['completion_tokens']:,} completion tokens, cost {cost}, {s['duration_s']:.0f} s; "
+                 f"{s.get('provider_retries', 0)} transient provider retries, "
+                 f"{s.get('provider_transport_failures', 0)} calls lost to transport.")
     lines.append("")
     lines.append("Tool-schema tokens per LLM call, by user turn:")
     for rec in report["cases"]:
@@ -322,6 +328,9 @@ def _installer(settings: dict[str, Any], workspace: Path) -> Any:
         from live_harness import RecordingModel
 
         model_provider.ensure_dotenv_loaded()  # keys only; the stub below keeps .env from reloading over our overrides
+        # Also sets DANA_UNATTENDED: always-prompt tools (model-written FreeCAD
+        # scripts, printer jobs) are left out of tools= and refused at
+        # dispatch, never executed (react_dispatch.is_unattended).
         install_mock_cad(patch, setenv)
         for key, value in settings["env"].items():
             setenv(key, value)

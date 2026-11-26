@@ -1495,3 +1495,80 @@ def test_unload_capability_tool_id_hides_tool_from_the_very_next_turn(
     assert "create_freecad_cylinder" in first_names
     for later in captured_tools[1:]:
         assert "create_freecad_cylinder" not in {t["function"]["name"] for t in later}
+
+
+def test_the_same_invented_argument_twice_in_a_row_ends_the_turn(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 15: Phase 14's live runs repeated invented keys (target,
+    new_name) until all 30 iterations were spent. The rejection names the
+    key and the allowed names; the same key again (even with another value)
+    ends the turn on the second call, not the third."""
+    _mock_llm(
+        monkeypatch,
+        [ToolCall(tool_id="system_state", arguments={"target": "Plate"})],
+        [ToolCall(tool_id="system_state", arguments={"target": "Plate001"})],
+        *([[ToolCall(tool_id="system_state", arguments={"target": "x"})]] * 5),
+    )
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.receive_json()  # ready
+        ws.send_json({"text": "check the system"})
+        ends = []
+        while True:
+            msg = ws.receive_json()
+            if msg.get("type") == "tool_dispatch_end":
+                ends.append(msg)
+            if msg.get("type") == "assistant_message":
+                break
+        assert len(ends) == 2
+        assert "unknown argument(s) target" in msg["content"]
+        assert "twice in a row" in msg["content"]
+
+
+def test_different_invented_arguments_do_not_trip_the_breaker(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_llm(
+        monkeypatch,
+        [ToolCall(tool_id="system_state", arguments={"target": "Plate"})],
+        [ToolCall(tool_id="system_state", arguments={"new_name": "Plate"})],
+        "Both calls failed; stopping here.",
+    )
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.receive_json()  # ready
+        ws.send_json({"text": "check the system"})
+        assistant = _drain_until(ws, "assistant_message", limit=100)
+        assert assistant["content"] == "Both calls failed; stopping here."
+
+
+def test_unattended_runs_refuse_script_tools_without_a_prompt(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DANA_UNATTENDED (the live benchmark): nobody answers a prompt, so an
+    always-prompt tool called anyway is refused at dispatch, nothing runs,
+    and the turn continues (Phase 14: a denied prompt ended the turn)."""
+    import dana.plugins.freecad.engine as engine
+
+    monkeypatch.setenv("DANA_UNATTENDED", "true")
+    ran: list[str] = []
+    monkeypatch.setattr(engine, "execute_freecad_script", lambda *a, **k: ran.append("ran") or "{}")
+    _mock_llm(
+        monkeypatch,
+        [ToolCall(tool_id="execute_freecad_script", arguments={"python_script_str": "print(1)"})],
+        "The script tool failed: unavailable in this run.",
+    )
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.receive_json()  # ready
+        _activate_freecad(ws)
+        ws.send_json({"text": "write a python script that makes a box"})
+        seen = []
+        while True:
+            msg = ws.receive_json()
+            seen.append(msg)
+            if msg.get("type") == "assistant_message":
+                break
+        assert not [m for m in seen if m.get("type") == "hitl_approval_required"]
+        end = next(m for m in seen if m.get("type") == "tool_dispatch_end")
+        assert end["status"] != "success"
+        assert msg["content"] == "The script tool failed: unavailable in this run."
+        assert ran == []

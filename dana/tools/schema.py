@@ -352,6 +352,20 @@ def coerce_stringified_arrays(spec: ToolSpec, arguments: dict[str, Any]) -> dict
     return coerced if coerced is not None else arguments
 
 
+def unexpected_argument_names(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:
+    """The keys of ``arguments`` that ``spec`` does not declare, sorted."""
+    declared = {p.name for p in spec.parameters}
+    return sorted(str(k) for k in (arguments or {}) if str(k) not in declared)
+
+
+def unknown_arguments_message(spec: ToolSpec, unknown: list[str]) -> str:
+    """The deterministic rejection for invented argument keys: the exact
+    unexpected keys and the exact allowed names, nothing else."""
+    allowed = ", ".join(f"{p.name}{' (required)' if p.required else ''}" for p in spec.parameters) or "(none)"
+    keys = ", ".join(unknown)
+    return f"{spec.id}: unknown argument(s): {keys}. Allowed: {allowed}. Resend with allowed names only."
+
+
 def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
     """``None`` when ``arguments`` matches ``spec``'s own schema; otherwise
     a plain-English message — worded for the Honest Error Handler to hand
@@ -360,6 +374,14 @@ def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | 
     an extra key silently vanishing with no error at all — naming exactly
     which key(s) don't belong or which are the wrong type.
     """
+    unknown = unexpected_argument_names(spec, arguments)
+    if unknown:
+        # Unknown keys fail first, alone, in a message that depends only on
+        # the tool and those keys (not on the other values), so a model that
+        # repeats an invented key gets byte-identical text and the server's
+        # repeat breaker can stop it. Phase 14: invented target/new_name/
+        # diameter were repeated until all 30 iterations were spent.
+        return unknown_arguments_message(spec, unknown)
     try:
         tool_argument_model(spec).model_validate(arguments)
     except ValidationError as exc:

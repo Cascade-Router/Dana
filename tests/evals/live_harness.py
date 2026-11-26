@@ -426,11 +426,40 @@ def redact(text: str) -> str:
     return _SECRETISH.sub("[redacted]", text)
 
 
+# A dropped connection, a 5xx or a timeout says nothing about the model or
+# Dana (Phase 14: one turn ended on WinError 10054 from OpenRouter). A 4xx,
+# including a 429 quota, is not retried: it would fail the same way.
+_TRANSIENT_TEXT = re.compile(
+    r"HTTP 5\d\d|WinError 1005[34]|connection (was )?reset|forcibly closed|RemoteDisconnected|IncompleteRead"
+    r"|Connection aborted|BrokenPipe|timed out|unreachable or stalled|ECONNRESET",
+    re.IGNORECASE,
+)
+TRANSIENT_RETRIES = 2
+RETRY_BACKOFF_S = (2.0, 5.0)
+
+
+def is_transient_provider_error(exc: BaseException) -> bool:
+    """Worth retrying unchanged: a dropped connection, a 5xx, a timeout.
+    Never the user's (or the watchdog's) Stop."""
+    if type(exc).__name__ == "StreamAborted":
+        return False
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    return bool(_TRANSIENT_TEXT.search(f"{type(exc).__name__}: {exc}"))
+
+
 class RecordingModel:
     """Wraps a real ``ModelProvider``: every ``complete_with_tool_calls`` is
     measured the way the offline evals measure the scripted one (tool-schema
     tokens, FSM phase) plus what the provider reports (provider, model,
-    usage, cost, latency, the tool calls it chose)."""
+    usage, cost, latency, the tool calls it chose).
+
+    A transient provider failure (``is_transient_provider_error``) is
+    retried up to ``TRANSIENT_RETRIES`` times with a short backoff, and the
+    call records ``retries`` and the errors it rode out, so a network drop
+    is told apart from a CAD failure in the report."""
+
+    sleep: Callable[[float], None] = staticmethod(time.sleep)
 
     def __init__(self, inner: Any, run: Run) -> None:
         self._inner = inner
@@ -458,11 +487,22 @@ class RecordingModel:
         }
         run.extra.setdefault("calls", []).append(call)
         started = time.perf_counter()
-        try:
-            result = self._inner.complete_with_tool_calls(messages, tools=tools, provider=provider, **kwargs)
-        except Exception as exc:
-            call.update(latency_s=round(time.perf_counter() - started, 2), error=redact(f"{type(exc).__name__}: {exc}")[:400])
-            raise
+        retry_errors: list[str] = []
+        while True:
+            try:
+                result = self._inner.complete_with_tool_calls(messages, tools=tools, provider=provider, **kwargs)
+                break
+            except Exception as exc:
+                text = redact(f"{type(exc).__name__}: {exc}")[:400]
+                if len(retry_errors) < TRANSIENT_RETRIES and is_transient_provider_error(exc):
+                    retry_errors.append(text[:200])
+                    self.sleep(RETRY_BACKOFF_S[min(len(retry_errors), len(RETRY_BACKOFF_S)) - 1])
+                    continue
+                call.update(latency_s=round(time.perf_counter() - started, 2), error=text,
+                            retries=len(retry_errors), retry_errors=retry_errors,
+                            transient=is_transient_provider_error(exc))
+                raise
+        call.update(retries=len(retry_errors), retry_errors=retry_errors)
         usage = result.get("usage") or {}
         call.update(
             latency_s=round(time.perf_counter() - started, 2),
@@ -531,7 +571,11 @@ class CaseResult:
             if turn.timed_out:
                 modes.append(f"turn {turn.index}: timed out")
             modes.extend(f"turn {turn.index}: approval denied ({tool})" for tool in turn.approvals_denied)
-            if any(c.get("error") for c in turn.calls):
+            errors = [c for c in turn.calls if c.get("error")]
+            if any(c.get("transient") for c in errors):
+                # Still failing after the retries: the network, not the model or Dana.
+                modes.append(f"turn {turn.index}: provider transport error")
+            if any(not c.get("transient") for c in errors):
                 modes.append(f"turn {turn.index}: provider error")
             for name in failed:
                 modes.append(f"turn {turn.index}: {name}")

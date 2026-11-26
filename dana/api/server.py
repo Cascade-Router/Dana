@@ -106,6 +106,7 @@ from dana.core.react_dispatch import (  # noqa: E402
     extract_user_text,
     get_topology_dag,
     is_mutating_tool,
+    is_unattended,
     is_visual_inspection_tool,
     ALWAYS_PROMPT_TOOL_IDS,
     FAIL_SAFE_TOOL_IDS,
@@ -2134,6 +2135,21 @@ async def _execute_and_continue(
         and (last_failure[0], last_failure[1]) == current_failure_key
         else (1 if current_failure_key is not None else 0)
     )
+    invented = result.payload.get("unexpected_arguments") if not result.ok and isinstance(result.payload, dict) else None
+    if invented and failure_repeat_count >= 2:
+        # The same invented argument key(s) twice in a row: the rejection
+        # already listed the allowed names, so a third try will not differ
+        # (Phase 14 live runs repeated target/new_name until all 30
+        # iterations were spent). The message depends only on the tool and
+        # the keys, so an identical message means identical keys.
+        await _finish_turn(
+            websocket,
+            session,
+            messages,
+            f"'{call.tool_id}' was called twice in a row with the unknown argument(s) {', '.join(invented)}, so "
+            f"I stopped instead of retrying again: {result.message}",
+        )
+        return
     if failure_repeat_count >= 3:
         # Same tool, same exact error message, three turns in a row — the
         # ABORT-this-approach nudge below already gave the model one extra
@@ -2790,7 +2806,11 @@ async def _run_react_loop(
     # ALWAYS_PROMPT_TOOL_IDS (physical-world actions, e.g. starting a print)
     # are the exception to all three: every call asks. FAIL_SAFE_TOOL_IDS
     # (pausing/e-stopping a printer) never ask: a stop has to happen now.
-    if is_mutating_tool(call.tool_id) and call.tool_id not in FAIL_SAFE_TOOL_IDS and (
+    # DANA_UNATTENDED: an always-prompt tool is not offered, and if called
+    # anyway dispatch_tool_call refuses it without running anything, so it
+    # goes straight there instead of to a prompt nobody will answer.
+    unattended_refusal = is_unattended() and call.tool_id in ALWAYS_PROMPT_TOOL_IDS
+    if is_mutating_tool(call.tool_id) and call.tool_id not in FAIL_SAFE_TOOL_IDS and not unattended_refusal and (
         call.tool_id in ALWAYS_PROMPT_TOOL_IDS
         or (
             not session.get("auto_approve")

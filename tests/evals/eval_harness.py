@@ -73,7 +73,11 @@ PHASE_TARGETS = {"planning": 2000, "executing": 2000, "validating": 2000, "done"
 # _TOOL_FILL_TARGET (1,850), not to the budget, so a schema change no longer
 # lands every capped turn at 1,990-1,999; the ceilings ratchet down with it.
 TOOL_TOKEN_CEILINGS = {"planning": 1521, "executing": 1850, "validating": 1850, "done": 1850}
-_ENV = {"DANA_HEADLESS": "true", "DANA_OS_DRY_RUN": "1", "DANA_CONTEXT_DISTILL": "0", "DANA_AUTO_APPROVE": "0"}
+# DANA_UNATTENDED: nobody answers approval prompts in an eval, so always-
+# prompt tools (model-written scripts, printer jobs) are not offered and are
+# refused at dispatch (react_dispatch.is_unattended, Phase 15).
+_ENV = {"DANA_HEADLESS": "true", "DANA_OS_DRY_RUN": "1", "DANA_CONTEXT_DISTILL": "0", "DANA_AUTO_APPROVE": "0",
+        "DANA_UNATTENDED": "true"}
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 

@@ -398,3 +398,68 @@ def test_a_feature_check_accepts_an_alternative_route() -> None:
     for lineage, ok in (([plain], False), ([plain, sunk], True)):
         checks, _ = geometry_checks(Expect((10, 10, 10), (1, 1e9), features=(countersink,)), [box], lineage)
         assert next(c for c in checks if c.name == "feature: countersink").passed is ok
+
+
+class _Flaky:
+    """A provider that raises the given errors first, then answers."""
+
+    def __init__(self, *errors: BaseException) -> None:
+        self.errors = list(errors)
+        self.calls = 0
+
+    def complete_with_tool_calls(self, messages: Any, *, tools: Any, provider: Any = None, **kwargs: Any) -> dict:
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return {"content": "ok", "tool_calls": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}
+
+
+def _recording(inner: Any) -> tuple[Any, Run]:
+    from live_harness import RecordingModel
+
+    run = Run(CASES[0].reference_scenario())
+    run.session_id = "live-retry-test"
+    model = RecordingModel(inner, run)
+    model.sleep = lambda _s: None
+    return model, run
+
+
+def test_a_dropped_connection_is_retried_and_counted() -> None:
+    """Phase 15: one Phase 14 turn ended on WinError 10054 from OpenRouter."""
+    reset = RuntimeError("LLM Router: every fleet entry failed (1 tried): under_test: [WinError 10054] "
+                         "An existing connection was forcibly closed by the remote host")
+    inner = _Flaky(reset, RuntimeError("cloud HTTP 502: Bad Gateway -- upstream"))
+    model, run = _recording(inner)
+    assert model.complete_with_tool_calls([], tools=[])["content"] == "ok"
+    call = run.extra["calls"][-1]
+    assert inner.calls == 3 and call["retries"] == 2 and "error" not in call
+    assert "10054" in call["retry_errors"][0]
+
+
+def test_retries_are_bounded_and_the_failure_is_marked_transport() -> None:
+    from live_harness import CaseResult, TurnResult
+
+    inner = _Flaky(*(TimeoutError("model endpoint unreachable or stalled: timed out") for _ in range(3)))
+    model, run = _recording(inner)
+    with pytest.raises(TimeoutError):
+        model.complete_with_tool_calls([], tools=[])
+    call = run.extra["calls"][-1]
+    assert inner.calls == 3 and call["retries"] == 2 and call["transient"] is True
+    turn = TurnResult(1, "p", calls=[call])
+    modes = CaseResult(CASES[0], turns=[turn]).failure_modes()
+    assert "turn 1: provider transport error" in modes and "turn 1: provider error" not in modes
+    summary = live_check._calls_summary([call], 2000)
+    assert summary["provider_retries"] == 2 and summary["provider_transport_failures"] == 1
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("cloud HTTP 429: Too Many Requests -- free-models-per-day"),
+    RuntimeError("cloud HTTP 400: Bad Request -- invalid tool schema"),
+    type("StreamAborted", (Exception,), {})("stopped"),
+])
+def test_a_non_transient_error_is_not_retried(error: BaseException) -> None:
+    inner = _Flaky(error)
+    model, run = _recording(inner)
+    with pytest.raises(type(error)):
+        model.complete_with_tool_calls([], tools=[])
+    assert inner.calls == 1 and run.extra["calls"][-1]["transient"] is False

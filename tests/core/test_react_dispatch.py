@@ -1909,8 +1909,9 @@ def test_plugin_tool_wrong_parameter_name_error_names_the_real_one() -> None:
         raw_user_text="run this python script",
     )
     assert result.ok is False
-    assert "'code'" in result.payload["reason"]
-    assert "'python_script_str' (required)" in result.payload["reason"]
+    # Phase 15: one deterministic line, the unknown keys then the allowed names.
+    assert "unknown argument(s): code." in result.payload["reason"]
+    assert "Allowed: python_script_str (required)" in result.payload["reason"]
 
 
 def test_freecad_manifest_colliding_tool_ids_still_use_native_handler() -> None:
