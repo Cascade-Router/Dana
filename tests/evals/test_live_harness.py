@@ -463,3 +463,99 @@ def test_a_non_transient_error_is_not_retried(error: BaseException) -> None:
     with pytest.raises(type(error)):
         model.complete_with_tool_calls([], tools=[])
     assert inner.calls == 1 and run.extra["calls"][-1]["transient"] is False
+
+
+# --- --engine freecad (Phase 15) -------------------------------------------------------------
+
+
+def test_engine_flag_defaults_to_mock_and_names_the_report() -> None:
+    import datetime as dt
+    from pathlib import Path
+
+    assert live_check.parse_args(["--tier", "1"]).engine == "mock"
+    assert live_check.parse_args(["--tier", "1", "--engine", "freecad"]).engine == "freecad"
+    with pytest.raises(SystemExit):
+        live_check.parse_args(["--tier", "1", "--engine", "occt"])
+    when = dt.datetime(2026, 11, 26, 9, 0, 0)
+    assert live_check.report_path(Path("r"), when, "openrouter", "m:free", "freecad").name.startswith(
+        "live_20261126-090000_freecad_openrouter-m-free")
+    assert "_freecad_" not in live_check.report_path(Path("r"), when, "openrouter", "m:free").name
+
+
+def _faces(*specs: tuple[str, float | None]) -> list[dict[str, Any]]:
+    out = []
+    for kind, value in specs:
+        face: dict[str, Any] = {"type": kind}
+        if kind == "Plane":
+            face["normal"] = [0.0, 0.7071, 0.7071] if value else [0.0, 0.0, 1.0]
+        elif value is not None:
+            face["radius"] = value
+        out.append(face)
+    return out
+
+
+def _solid(faces: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    return {"valid": True, "closed": True, "solids": 1, "volume": 100.0, "faces": faces, **over}
+
+
+def test_brep_checks_fail_what_is_wrong() -> None:
+    """On real FreeCAD a fillet must exist as faces of its radius, a
+    countersink as cones; an invalid or multi-solid shape fails."""
+    from live_harness import brep_checks
+
+    fillet = Expect((1, 1, 1), (0, 1e9), features=(Feature("2 mm fillet", "perform_freecad_edge_operation",
+                                                          {"operation": "fillet"}, value_range=(1.9, 2.1)),))
+    holes_only = _solid(_faces(("Plane", None), ("Cylinder", 4.0)))  # the hole bore, not a fillet
+    filleted = _solid(_faces(("Plane", None), ("Cylinder", 4.0), ("Cylinder", 2.0), ("Toroid", 2.0)))
+    assert not next(c for c in brep_checks(fillet, [holes_only]) if c.name.startswith("B-rep: ")).passed
+    assert all(c.passed for c in brep_checks(fillet, [filleted]))
+
+    sink = Expect((1, 1, 1), (0, 1e9), features=(Feature("countersink", "perform_freecad_edge_operation",
+                                                        {"operation": "chamfer"}, brep_surface="Cone"),))
+    bevelled_outside = _solid(_faces(("Plane", None), ("Plane", 1.0)))  # oblique planes: not a countersink
+    assert not next(c for c in brep_checks(sink, [bevelled_outside]) if c.name.startswith("B-rep: ")).passed
+    assert all(c.passed for c in brep_checks(sink, [_solid(_faces(("Cone", None)))]))
+    chamfer = Expect((1, 1, 1), (0, 1e9), features=(Feature("chamfer", "perform_freecad_edge_operation",
+                                                           {"operation": "chamfer"}),))
+    assert all(c.passed for c in brep_checks(chamfer, [bevelled_outside]))
+
+    for broken in (_solid([], valid=False), _solid([], solids=2), _solid([], volume=0.0), {"error": "missing"}):
+        assert not brep_checks(Expect((1, 1, 1), (0, 1e9)), [broken])[0].passed
+    assert not brep_checks(Expect((1, 1, 1), (0, 1e9)), [], error="FreeCADCmd not found")[0].passed
+
+
+def test_use_engine_rejects_an_unknown_engine() -> None:
+    from live_harness import use_engine
+
+    with pytest.raises(ValueError):
+        use_engine(lambda *_a: None, "occt")
+
+
+def test_the_live_installer_wires_the_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """--engine freecad: the server and the plugin factory build a
+    RealFreeCADEngine, the FreeCAD plugin runs for real, OS actuators stay
+    dry, and always-prompt tools are off (DANA_UNATTENDED)."""
+    import os
+
+    import dana.api.server as server
+    import dana.core.model_provider as model_provider
+    import dana.core.routing_config as routing_config
+    import dana.plugins.freecad.engine as engine
+    from dana.platform import factory
+    from dana.platform.win32 import RealFreeCADEngine
+
+    monkeypatch.setattr(model_provider, "ensure_dotenv_loaded", lambda: None)
+    monkeypatch.setattr(routing_config, "load_routing_config", lambda **_k: {})
+    settings = live_check.provider_settings(live_check.parse_args(["--tier", "1"]), {"fleet": [
+        {"provider": "openrouter", "model": "m:free"}]})
+    for name in ("freecad", "mock"):
+        install = live_check._installer(settings, tmp_path, name)
+        install(monkeypatch.setattr, monkeypatch.setenv, [None])
+        real = name == "freecad"
+        assert isinstance(server.get_cad_engine(), RealFreeCADEngine) is real
+        assert isinstance(factory.get_cad_engine(), RealFreeCADEngine) is real
+        assert engine.is_dry_run_enabled() is (not real)
+        assert os.environ["DANA_OS_DRY_RUN"] == "1" and os.environ["DANA_UNATTENDED"] == "true"
+        monkeypatch.undo()
+        monkeypatch.setattr(model_provider, "ensure_dotenv_loaded", lambda: None)
+        monkeypatch.setattr(routing_config, "load_routing_config", lambda **_k: {})

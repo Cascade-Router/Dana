@@ -34,11 +34,14 @@ PI = math.pi
 
 
 def _face_cut(base: str, name: str, face: str, u: float, v: float, extent: float, *, radius: float | None = None,
-              width: float | None = None, length: float | None = None) -> Step:
+              width: float | None = None, length: float | None = None,
+              countersink_diameter: float | None = None) -> Step:
     args: dict[str, Any] = {"object_name": base, "face": face, "u": u, "v": v, "extent": extent, "operation": "cut",
                             "name": name}
     if radius is not None:
         args.update(shape="circle", radius=radius)
+        if countersink_diameter is not None:
+            args["countersink_diameter"] = countersink_diameter
     else:
         args.update(shape="rectangle", width=width, length=length)
     return Step("create_freecad_feature_on_face", args)
@@ -277,24 +280,28 @@ T2_SENSOR_BRACKET = LiveCase(
             holes=(Holes(count=3, span=(50, 0)),),
             # Either route: a chamfer on the hole edges, or (since Phase 13) the face
             # feature's own 90° countersink_diameter.
+            # On real FreeCAD a countersink must also exist as conical faces.
             features=(Feature("countersink", "perform_freecad_edge_operation", {"operation": "chamfer"},
+                              brep_surface="Cone",
                               alternatives=(Feature("countersink", "create_freecad_feature_on_face", {"operation": "cut"},
-                                                    has_args=("countersink_diameter",)),)),),
+                                                    has_args=("countersink_diameter",), brep_surface="Cone"),)),),
         ),
+        # Phase 15: this reference used to chamfer EVERY edge of the part by
+        # 2.25 mm. The mock does not model chamfers, so the volume passed;
+        # real FreeCAD removed ~1,300 mm3 more and failed it. The real
+        # countersinks are the face feature's own countersink_diameter.
         reference=[
             Step("create_freecad_box", {"name": "Plate", "length": 70, "width": 30, "height": 6}),
-            _face_cut("Plate", "HoleA", "top", -25, 0, 6, radius=2.25),
-            _face_cut("HoleA", "HoleB", "top", 25, 0, 6, radius=2.25),
+            _face_cut("Plate", "HoleA", "top", -25, 0, 6, radius=2.25, countersink_diameter=9),
+            _face_cut("HoleA", "HoleB", "top", 25, 0, 6, radius=2.25, countersink_diameter=9),
             _face_cut("HoleB", "Slot", "top", 0, 0, 6, width=20, length=6),
-            Step("perform_freecad_edge_operation", {"operation": "chamfer", "target_object": "Slot", "value": 2.25}),
         ],
         reference_reply="The bracket has two countersunk 4.5 mm holes and a 20 x 6 mm slot.",
     ),),
     reference_tasks=[_task("Create the plate", "create_freecad_box"),
-                     _task("Drill hole A", "create_freecad_feature_on_face"),
-                     _task("Drill hole B", "create_freecad_feature_on_face"),
-                     _task("Cut the slot", "create_freecad_feature_on_face"),
-                     _task("Countersink the holes", "perform_freecad_edge_operation")],
+                     _task("Drill and countersink hole A", "create_freecad_feature_on_face"),
+                     _task("Drill and countersink hole B", "create_freecad_feature_on_face"),
+                     _task("Cut the slot", "create_freecad_feature_on_face")],
 )
 
 T2_CABLE_CLAMP = LiveCase(
@@ -303,23 +310,26 @@ T2_CABLE_CLAMP = LiveCase(
     title="Cable-routing clamp: channel, mounting holes, fillets",
     turns=(LiveTurn(
         prompt=("Make a cable-routing clamp block, 50 x 20 x 15 mm (15 mm tall): a 10 mm diameter cable channel "
-                "straight through the 20 mm width, centred along the 50 mm length with its axis 7 mm above the "
+                "straight through the 20 mm width, centred along the 50 mm length with its axis 7.5 mm above the "
                 "bottom; two 4.5 mm vertical mounting holes through the full height, on the centre line 8 mm "
                 "from each end; and 1 mm fillets on all edges."),
-        # 50·20·15 - π·5²·20 - 2·π·2.25²·15; fillets take ≲ 1 %.
+        # 50·20·15 - π·5²·20 - 2·π·2.25²·15; fillets take ≲ 1 %. Phase 15: the axis was 7 mm,
+        # leaving 2 mm under the channel, where the channel's and the bottom edge's 1 mm
+        # fillets meet exactly; OpenCASCADE refuses that (the mock never modelled fillets).
+        # Centred, 2.5 mm each side, real FreeCAD fillets it (-99 mm3).
         expect=Expect(
             extents=(50, 20, 15),
             volume=around(15000 - PI * 25 * 20 - 2 * PI * 2.25**2 * 15, 2.0, 1.0),
             through_holes=3,
             holes=(Holes(count=2, diameters={4.5: 2}, span=(34, 0), axis="z", at=0.9),),
-            probes=(Probe("channel axis is empty", (0.5, 0.5, 0.0), (0, 0, 7), solid=False),
+            probes=(Probe("channel axis is empty", (0.5, 0.5, 0.0), (0, 0, 7.5), solid=False),
                     Probe("material under the channel", (0.5, 0.5, 0.0), (0, 0, 1))),
             features=(Feature("1 mm fillet", "perform_freecad_edge_operation", {"operation": "fillet"},
                               value_range=(0.9, 1.1)),),
         ),
         reference=[
             Step("create_freecad_box", {"name": "Block", "length": 50, "width": 20, "height": 15}),
-            _face_cut("Block", "Channel", "front", 0, -0.5, 20, radius=5),
+            _face_cut("Block", "Channel", "front", 0, 0, 20, radius=5),
             _face_cut("Channel", "MountA", "top", -17, 0, 15, radius=2.25),
             _face_cut("MountA", "MountB", "top", 17, 0, 15, radius=2.25),
             Step("perform_freecad_edge_operation", {"operation": "fillet", "target_object": "MountB", "value": 1}),

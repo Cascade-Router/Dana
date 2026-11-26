@@ -169,3 +169,29 @@ def test_a_name_a_standing_object_has_is_refused() -> None:
     assert clash.ok is False
     assert "'countersink1' is already a standing object in this session" in clash.payload["reason"]
     assert {"Plate", "countersink1"} <= set(mock._mock_object_registry())  # nothing overwritten
+
+
+@pytest.mark.e2e
+@pytest.mark.skipif(engine.detect_freecadcmd() is None, reason="real FreeCADCmd not found")
+def test_freecad_drills_a_radial_hole_from_a_cylinders_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phase 15, found by running the live benchmark's references on real
+    FreeCAD: the mock always cut from the bounding-box plane, FreeCAD
+    refused any face that is not flat, so the shaft collar's set-screw hole
+    (a radial hole from the side of a cylinder) could only be built on the
+    mock. A cut now starts from the bounding-box plane on both engines; an
+    add (a boss) still needs a flat face."""
+    from dana.platform.win32 import RealFreeCADEngine
+
+    monkeypatch.setenv("DANA_HEADLESS", "true")
+    monkeypatch.delenv("DANA_OS_DRY_RUN", raising=False)
+    cad, log = RealFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_cylinder", {"name": "Ring", "radius": 15, "height": 10}).ok
+    hole = {"object_name": "Ring", "face": "right", "shape": "circle", "u": 0, "v": 0, "extent": 10,
+            "operation": "cut", "radius": 1.65, "name": "Drilled"}
+    result = _run(cad, log, "create_freecad_feature_on_face", hole)
+    assert result.ok, result.payload
+    removed = math.pi * 15**2 * 10 - result.payload["geometry"]["volume"]
+    assert math.pi * 1.65**2 * 9.9 < removed < math.pi * 1.65**2 * 10.1  # 10 mm in from the side
+    boss = _run(cad, log, "create_freecad_feature_on_face", {**hole, "object_name": "Drilled", "operation": "add",
+                                                             "name": "Boss"})
+    assert boss.ok is False and "an 'add' needs a flat face" in boss.payload["reason"]

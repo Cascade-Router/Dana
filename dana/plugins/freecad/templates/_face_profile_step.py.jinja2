@@ -39,11 +39,16 @@ _on_face_{{ step.index }} = [
     and abs(f.Surface.Axis.dot(_normal_{{ step.index }})) >= 0.99
     and f.distToShape(_vertex_{{ step.index }})[0] < 1e-6
 ]
-if not _on_face_{{ step.index }}:
+{# A cut needs no flat face: it is drilled from the bounding-box plane
+   inward, so on a cylinder's side it is a radial hole (Phase 15: the mock
+   always allowed it, real FreeCAD refused the shaft collar's set-screw
+   hole). A cut that removes nothing is refused after the boolean. An add
+   (boss) must sit on a flat face. #}
+if not _on_face_{{ step.index }} and {{ (step.operation or "cut")|pyrepr }} != "cut":
     raise RuntimeError(
         "face " + {{ step.face|pyrepr }} + " of '" + {{ step.object_name|pyrepr }} + "' is not a flat "
-        "bounding-box face on this object — create_feature_on_face only supports box-like "
-        "(prismatic) objects"
+        "bounding-box face on this object; an 'add' needs a flat face (a 'cut' can start from any "
+        "bounding-box face, e.g. the side of a cylinder)"
     )
 {# Every centre gets the same profile, fused into ONE cutting tool, so a
    bolt pattern is one boolean and one result name (Phase 14: a live model

@@ -1,6 +1,6 @@
 """Runs Dana's live-model benchmark (tests/evals/live_cases.py) through the
-real /ws/chat turn loop with a real model, the mock CAD engine and a scratch
-workspace, and scores every turn with deterministic checks
+real /ws/chat turn loop with a real model, the mock CAD engine (or, with
+--engine freecad, real headless FreeCAD) and a scratch workspace, and scores every turn with deterministic checks
 (tests/evals/live_harness.py): geometry, exports, and the 2,000-token
 tool-schema budget on every LLM call.
 
@@ -18,6 +18,7 @@ Usage::
     python scripts/live_check.py --tier 1                      # $0: OpenRouter's free model
     python scripts/live_check.py --case t3_face_cutout --repeat 3
     python scripts/live_check.py --all --model some/other-model:free
+    python scripts/live_check.py --tier 1 --engine freecad     # real OpenCASCADE B-rep, checked as B-rep
     python scripts/live_check.py --tier 1 --provider local --model qwen2.5-coder:14b \\
         --base-url http://127.0.0.1:11434 --num-ctx 8192          # Ollama / any OpenAI-compatible server
 
@@ -81,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = parser.add_argument_group("run")
     run.add_argument("--repeat", type=int, default=1, help="run each case N times (success rates)")
     run.add_argument("--turn-timeout", type=float, default=600.0, help="seconds before a turn is aborted (default 600)")
+    run.add_argument("--engine", choices=("mock", "freecad"), default="mock",
+                     help="mock (trimesh + manifold3d, default) or freecad: every CAD call on real headless "
+                          "FreeCAD, scored on the real B-rep (validity, exact volume, fillet/chamfer faces)")
     run.add_argument("--freecad-readback", choices=("auto", "on", "off"), default="auto",
                      help="have FreeCAD read each STEP back (auto: when FreeCADCmd is installed)")
     run.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR, help="where the JSON report goes")
@@ -298,8 +302,10 @@ def render_table(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def report_path(report_dir: Path, started: dt.datetime, provider: str, model: str) -> Path:
+def report_path(report_dir: Path, started: dt.datetime, provider: str, model: str, engine: str = "mock") -> Path:
     slug = re.sub(r"[^A-Za-z0-9.]+", "-", f"{provider}-{model}").strip("-")[:80]
+    if engine != "mock":
+        slug = f"{engine}_{slug}"
     return report_dir / f"live_{started.strftime('%Y%m%d-%H%M%S')}_{slug}.json"
 
 
@@ -314,7 +320,7 @@ def _git_sha() -> str | None:
 # --- running ------------------------------------------------------------------------------
 
 
-def _installer(settings: dict[str, Any], workspace: Path) -> Any:
+def _installer(settings: dict[str, Any], workspace: Path, engine: str = "mock") -> Any:
     """The live counterpart of eval_harness.install: same mock engine and
     environment, a real (recorded) model, pinned routing."""
 
@@ -325,13 +331,14 @@ def _installer(settings: dict[str, Any], workspace: Path) -> Any:
         import dana.core.react_dispatch as rd
         import dana.core.routing_config as routing_config
         from eval_harness import install_mock_cad
-        from live_harness import RecordingModel
+        from live_harness import RecordingModel, use_engine
 
         model_provider.ensure_dotenv_loaded()  # keys only; the stub below keeps .env from reloading over our overrides
         # Also sets DANA_UNATTENDED: always-prompt tools (model-written FreeCAD
         # scripts, printer jobs) are left out of tools= and refused at
         # dispatch, never executed (react_dispatch.is_unattended).
         install_mock_cad(patch, setenv)
+        use_engine(patch, engine)
         for key, value in settings["env"].items():
             setenv(key, value)
         path = workspace / "routing_config.live.yaml"
@@ -371,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         from dana.core.routing_config import load_routing_config
 
         settings = provider_settings(args, load_routing_config())
-        freecadcmd = _freecadcmd(args.freecad_readback)
+        freecadcmd = _freecadcmd("on" if args.engine == "freecad" else args.freecad_readback)
         if settings["key_env"]:
             from dana.core.model_provider import ensure_dotenv_loaded
 
@@ -391,16 +398,17 @@ def main(argv: list[str] | None = None) -> int:
     budget = rd._TOOL_TOKEN_BUDGET
     started = dt.datetime.now()
     print(f"live_check: {len(cases)} case(s) x {args.repeat} on {settings['provider']}:{settings['model']}"
-          f"{' (FreeCAD STEP read-back on)' if freecadcmd else ''}", flush=True)
+          f" engine={args.engine}{' (FreeCAD STEP read-back on)' if freecadcmd else ''}", flush=True)
     before = snapshot_real_workspace()
     workspace = Path(tempfile.mkdtemp(prefix="dana-live-"))
     records: list[dict[str, Any]] = []
     try:
-        with standalone_environment(workspace, installer=_installer(settings, workspace)) as run_ref:
+        with standalone_environment(workspace, installer=_installer(settings, workspace, args.engine)) as run_ref:
             for case in cases:
                 for run_index in range(1, args.repeat + 1):
                     print(f"  {case.id} (run {run_index}) ...", end=" ", flush=True)
-                    result = run_case(case, run_ref, turn_timeout_s=args.turn_timeout, freecadcmd=freecadcmd)
+                    result = run_case(case, run_ref, turn_timeout_s=args.turn_timeout, freecadcmd=freecadcmd,
+                                      engine=args.engine)
                     price_calls(result.calls, settings["price_per_1m"])
                     records.append(case_record(result, run_index, budget))
                     print(f"{'PASS' if result.passed else 'FAIL'} in {result.duration_s:.0f} s", flush=True)
@@ -417,15 +425,16 @@ def main(argv: list[str] | None = None) -> int:
         "provider": settings["provider"],
         "model": settings["model"],
         "base_url": settings["base_url"],
-        "engine": "mock (trimesh + manifold3d)",
-        "settings": {"repeat": args.repeat, "turn_timeout_s": args.turn_timeout, "freecad_readback": bool(freecadcmd),
+        "engine": "mock (trimesh + manifold3d)" if args.engine == "mock" else "freecad (headless FreeCADCmd, OpenCASCADE B-rep)",
+        "settings": {"repeat": args.repeat, "engine": args.engine, "turn_timeout_s": args.turn_timeout,
+                     "freecad_readback": bool(freecadcmd),
                      "max_react_iterations": server._MAX_REACT_ITERATIONS, "num_ctx": args.num_ctx
                      if settings["provider"] == "local" else None},
     }
     report = build_report(records, meta, budget)
     leaked = workspace_changes(before, snapshot_real_workspace())
     report["real_workspace_changes"] = leaked[:20]
-    out = report_path(args.report_dir, started, settings["provider"], settings["model"])
+    out = report_path(args.report_dir, started, settings["provider"], settings["model"], args.engine)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     print()

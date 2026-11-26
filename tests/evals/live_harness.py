@@ -28,6 +28,17 @@ What is scored, after every user turn:
   available, FreeCAD reads the STEP back and must find valid solids of the
   same volume.
 
+**Engines.** ``engine="mock"`` (the default) runs every CAD call on the
+trimesh + manifold3d mock. ``engine="freecad"`` runs them on real headless
+FreeCAD (``RealFreeCADEngine``, one FreeCADCmd subprocess per call) and
+measures the session's real OpenCASCADE B-rep in one more FreeCADCmd call
+per turn: each final solid must be valid, closed, a single solid of
+non-zero volume; the volume check uses the exact B-rep volume; the mesh
+checks run on a fine tessellation of that B-rep; and a fillet or chamfer
+must also exist as geometry (curved faces of the fillet radius; oblique
+planes or cones for a chamfer or countersink), not only as a call in the
+lineage. Exports go through the real engine's ``export_model``.
+
 Each case also carries a scripted reference solution; ``run_case`` with a
 ``ScriptedModel`` plays it offline, which is how ``test_live_harness.py``
 proves every assertion is satisfiable without a network call.
@@ -103,6 +114,9 @@ class Feature:
     min_count: int = 1
     has_args: tuple[str, ...] = ()
     alternatives: tuple["Feature", ...] = ()
+    # Real FreeCAD only: the B-rep surface type this feature must leave
+    # (a countersink's "Cone"); None derives it from the tool.
+    brep_surface: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,9 +280,11 @@ def _feature_matches(rec: Any, feature: Feature) -> bool:
     return True
 
 
-def geometry_checks(expect: Expect, meshes: list[Any], lineage: list[Any]) -> tuple[list[Check], dict[str, Any]]:
+def geometry_checks(expect: Expect, meshes: list[Any], lineage: list[Any],
+                    exact_volume: float | None = None) -> tuple[list[Check], dict[str, Any]]:
     """Every assertion in ``expect`` against the final ``meshes``; also
-    returns what was measured, for the report."""
+    returns what was measured, for the report. ``exact_volume`` (the real
+    B-rep's) replaces the meshes' volume when given."""
     checks: list[Check] = []
     measured: dict[str, Any] = {"solids": len(meshes)}
     checks.append(Check("solid count", len(meshes) == expect.solids, f"{len(meshes)} (want {expect.solids})"))
@@ -278,7 +294,7 @@ def geometry_checks(expect: Expect, meshes: list[Any], lineage: list[Any]) -> tu
     checks.append(Check("closed, valid solid(s)", watertight))
     lo, hi = scene_bounds(meshes)
     extents = sorted(h - l for l, h in zip(lo, hi))
-    volume = sum(abs(float(m.volume)) for m in meshes)
+    volume = sum(abs(float(m.volume)) for m in meshes) if exact_volume is None else float(exact_volume)
     measured.update(extents=[round(e, 3) for e in extents], volume=round(volume, 2))
     want = sorted(expect.extents)
     checks.append(Check(
@@ -380,14 +396,17 @@ def freecad_readback(step_path: Path, freecadcmd: str, timeout_s: float = 180.0)
 
 
 def export_checks(engine: Any, paths: list[str], basename: str, volume: float, solids: int,
-                  freecadcmd: str | None) -> tuple[list[Check], dict[str, Any]]:
-    """STEP + STL through the engine's own ``export_model``."""
+                  freecadcmd: str | None, target_objects: list[str] | None = None,
+                  stl_rel_tol: float = 1e-3) -> tuple[list[Check], dict[str, Any]]:
+    """STEP + STL through the engine's own ``export_model``. ``stl_rel_tol``
+    is looser for a real B-rep, whose STL is a tessellation of curved faces."""
     import trimesh
 
     checks: list[Check] = []
     info: dict[str, Any] = {}
-    step = engine.export_model(paths, "step", f"{basename}_step")
-    stl = engine.export_model(paths, "stl", f"{basename}_stl")
+    extra = {"target_objects": target_objects} if target_objects else {}
+    step = engine.export_model(paths, "step", f"{basename}_step", **extra)
+    stl = engine.export_model(paths, "stl", f"{basename}_stl", **extra)
     step_path = Path(step["path"]) if step.get("ok") else None
     stl_path = Path(stl["path"]) if stl.get("ok") else None
     info["step_bytes"] = step_path.stat().st_size if step_path and step_path.is_file() else 0
@@ -399,7 +418,7 @@ def export_checks(engine: Any, paths: list[str], basename: str, volume: float, s
         # Several touching bodies share vertices once merged into one STL, so
         # only a single solid can be expected to reload watertight (a second
         # solid already fails "solid count").
-        ok = (solids > 1 or bool(mesh.is_watertight)) and math.isclose(abs(float(mesh.volume)), volume, rel_tol=1e-3)
+        ok = (solids > 1 or bool(mesh.is_watertight)) and math.isclose(abs(float(mesh.volume)), volume, rel_tol=stl_rel_tol)
         checks.append(Check("STL reloads watertight, same volume", ok, f"{abs(float(mesh.volume)):.1f} vs {volume:.1f}"))
     if info["step_bytes"]:
         text = step_path.read_text(encoding="ascii", errors="replace")
@@ -414,6 +433,134 @@ def export_checks(engine: Any, paths: list[str], basename: str, volume: float, s
             checks.append(Check("FreeCAD reads the STEP back as valid solid(s)", ok,
                                 str(back.get("error") or {k: back.get(k) for k in ("valid", "solids", "volume")})))
     return checks, info
+
+
+# --- real FreeCAD: the B-rep itself ---------------------------------------------------
+
+ENGINES = ("mock", "freecad")
+
+# One FreeCADCmd call per turn: every final solid's own B-rep facts, and a
+# fine tessellation for the mesh checks (holes, probes, genus). Always
+# prints exactly one result line, so a failure never triggers FreeCADCmd's
+# re-run of a failing script as __main__.
+_BREP_PROBE = r"""
+import json, math
+result = {{"solids": {{}}}}
+try:
+    import FreeCAD as App
+    import MeshPart
+    doc = App.openDocument({doc!r})
+    for name in {names!r}:
+        obj = doc.getObject(name) or next(iter(doc.getObjectsByLabel(name)), None)
+        if obj is None or not hasattr(obj, "Shape"):
+            result["solids"][name] = {{"error": "not in the session document"}}
+            continue
+        shape = obj.Shape
+        faces = []
+        for face in shape.Faces:
+            surface = face.Surface
+            kind = type(surface).__name__
+            info = {{"type": kind, "area": round(face.Area, 4)}}
+            if kind in ("Cylinder", "Sphere"):
+                info["radius"] = surface.Radius
+            elif kind == "Toroid":
+                info["radius"] = surface.MinorRadius
+            elif kind == "Plane":
+                u0, u1, v0, v1 = face.ParameterRange
+                n = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+                info["normal"] = [n.x, n.y, n.z]
+            faces.append(info)
+        stl = {out!r} + "/" + name + ".stl"
+        mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=0.01, AngularDeflection=0.05, Relative=False)
+        mesh.write(stl)
+        result["solids"][name] = {{
+            "type": obj.TypeId, "valid": shape.isValid(), "closed": shape.isClosed(),
+            "solids": len(shape.Solids), "volume": shape.Volume, "edges": len(shape.Edges),
+            "faces": faces, "stl": stl,
+        }}
+    App.closeDocument(doc.Name)
+except Exception as exc:
+    result["error"] = type(exc).__name__ + ": " + str(exc)
+print("LIVECHECK_BREP " + json.dumps(result))
+"""
+
+
+def freecad_brep_measure(doc_path: Path, names: list[str], out_dir: Path, freecadcmd: str,
+                         timeout_s: float = 300.0) -> dict[str, Any]:
+    """``{"solids": {name: facts}}`` for ``names`` in the FreeCAD document
+    ``doc_path`` (read, never saved), each with a fine STL in ``out_dir``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dana-livecheck-") as tmp:
+        script = Path(tmp) / "brep_probe.py"
+        script.write_text(_BREP_PROBE.format(doc=str(doc_path), names=list(names), out=out_dir.as_posix()),
+                          encoding="utf-8")
+        try:
+            proc = subprocess.run([freecadcmd, str(script)], capture_output=True, text=True, timeout=timeout_s)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"solids": {}, "error": f"{type(exc).__name__}: {exc}"}
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("LIVECHECK_BREP "):
+            return json.loads(line[len("LIVECHECK_BREP "):])
+    return {"solids": {}, "error": f"no result (exit {proc.returncode}): {(proc.stderr or proc.stdout or '')[-300:]}"}
+
+
+def _oblique(face: dict[str, Any]) -> bool:
+    normal = face.get("normal") or [0.0, 0.0, 1.0]
+    return face.get("type") == "Plane" and max(abs(c) for c in normal) < 0.999
+
+
+def _brep_feature_faces(feature: Feature, faces: list[dict[str, Any]]) -> int:
+    """Faces that ARE ``feature`` on the real B-rep: a fillet's cylinders,
+    tori or spheres of its radius; a chamfer's oblique planes or (on a round
+    edge) cones; a countersink's cones."""
+    if feature.brep_surface:
+        return sum(1 for f in faces if f.get("type") == feature.brep_surface)
+    if feature.tool == "perform_freecad_edge_operation" and feature.where.get("operation") == "fillet":
+        lo, hi = feature.value_range or (0.0, math.inf)
+        return sum(1 for f in faces if f.get("type") in ("Cylinder", "Toroid", "Sphere")
+                   and lo <= float(f.get("radius") or 0) <= hi)
+    if feature.tool == "perform_freecad_edge_operation" and feature.where.get("operation") == "chamfer":
+        return sum(1 for f in faces if _oblique(f) or f.get("type") == "Cone")
+    return 0
+
+
+def brep_checks(expect: Expect, solids: list[dict[str, Any]], error: str | None = None) -> list[Check]:
+    """What only the real B-rep can show: validity, closure, one solid per
+    part, real volume, and fillets/chamfers present as faces."""
+    if error:
+        return [Check("B-rep measured (FreeCAD)", False, error[:240])]
+    checks = []
+    for i, info in enumerate(solids):
+        ok = (not info.get("error") and info.get("valid") is True and info.get("closed") is True
+              and info.get("solids") == 1 and float(info.get("volume") or 0) > 1e-6)
+        detail = info.get("error") or {k: info.get(k) for k in ("type", "valid", "closed", "solids", "volume")}
+        checks.append(Check(f"B-rep valid, closed, one solid, volume > 0 (part {i + 1})", ok, str(detail)[:240]))
+    faces = [f for info in solids for f in info.get("faces") or []]
+    for feature in expect.features:
+        found = max(_brep_feature_faces(f, faces) for f in (feature, *feature.alternatives))
+        checks.append(Check(f"B-rep: {feature.name} faces", found >= 1, f"{found} matching face(s)"))
+    return checks
+
+
+def use_engine(patch: Callable[[Any, str, Any], None], engine: str) -> None:
+    """After ``install_mock_cad``: point the server and the plugin factory at
+    ``engine`` ("mock" leaves the mock in place)."""
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
+    if engine == "mock":
+        return
+    import importlib
+
+    import dana.api.server as server
+    from dana.platform import factory
+    from dana.platform.win32 import RealFreeCADEngine
+
+    patch(server, "get_cad_engine", lambda: RealFreeCADEngine())
+    patch(factory, "get_cad_engine", lambda: RealFreeCADEngine())
+    # DANA_OS_DRY_RUN stays on, so OS actuators (files, keyboard, screen)
+    # remain dry; only the FreeCAD plugin's own geometry calls run for real.
+    for module in ("engine", "mesh_ops", "standard_parts", "techdraw_export"):
+        patch(importlib.import_module(f"dana.plugins.freecad.{module}"), "is_dry_run_enabled", lambda *_a: False)
 
 
 # --- recording a real model -----------------------------------------------------------
@@ -635,7 +782,10 @@ def _receive_turn(ws: Any, run: Run, timeout_s: float, denied: list[str]) -> tup
 
 
 def _measure_turn(case: LiveCase, turn: LiveTurn, index: int, run: Run, freecadcmd: str | None,
-                  result: TurnResult) -> None:
+                  result: TurnResult, engine: str = "mock") -> None:
+    if engine == "freecad":
+        _measure_turn_freecad(case, turn, index, run, freecadcmd, result)
+        return
     import trimesh
 
     from dana.platform import mock
@@ -665,8 +815,65 @@ def _measure_turn(case: LiveCase, turn: LiveTurn, index: int, run: Run, freecadc
         result.exports = info
 
 
+def _measure_turn_freecad(case: LiveCase, turn: LiveTurn, index: int, run: Run, freecadcmd: str | None,
+                          result: TurnResult) -> None:
+    """``_measure_turn`` on real FreeCAD: the session document's B-rep."""
+    import trimesh
+
+    from dana.plugins.freecad.engine import session_document_path_for
+    from dana.platform.win32 import RealFreeCADEngine
+    from dana.session_context import get_session_id, set_session_id
+
+    session = _session(run.session_id)
+    records = list(session["call_log"].records) if session else []
+    solids = final_solids(records)
+    doc = session_document_path_for(run.session_id)
+    if not freecadcmd:
+        brep: dict[str, Any] = {"solids": {}, "error": "FreeCADCmd not found"}
+    elif not solids:
+        brep = {"solids": {}}
+    elif not doc.is_file():
+        brep = {"solids": {}, "error": f"no session document at {doc.name}"}
+    else:
+        brep = freecad_brep_measure(doc, list(solids), doc.parent / f"livecheck_{case.id}_t{index}", freecadcmd)
+    infos = brep.get("solids") or {}
+    names = [n for n in solids if Path(str((infos.get(n) or {}).get("stl") or "")).is_file()]
+    meshes = [trimesh.load(infos[n]["stl"], force="mesh") for n in names]
+    exact = sum(abs(float(infos[n].get("volume") or 0)) for n in names) if names else None
+    lineage = lineage_records(records, {n: solids[n] for n in names})
+    checks, measured = geometry_checks(turn.expect, meshes, lineage, exact_volume=exact)
+    if len(names) < len(solids):  # a part the call log has but the document lacks still counts
+        missing = [n for n in solids if n not in names]
+        checks.append(Check("every final solid is in the FreeCAD document", False, f"missing: {missing}"))
+    checks.extend(brep_checks(turn.expect, [infos[n] for n in names], brep.get("error")))
+    measured["final_solids"] = names
+    measured["call_log_records"] = len(records)
+    measured["brep"] = {n: {k: infos[n].get(k) for k in ("type", "valid", "closed", "solids", "volume", "edges")}
+                        | {"face_types": dict(_face_type_counts(infos[n].get("faces") or []))} for n in names}
+    result.checks.extend(checks)
+    result.measured = measured
+    if names:
+        previous = get_session_id()
+        set_session_id(run.session_id)  # exports land in this session's scratch folder
+        try:
+            more, info = export_checks(RealFreeCADEngine(), [str(doc)] * len(names), f"{case.id}_t{index}",
+                                       measured["volume"], len(names), freecadcmd, target_objects=names,
+                                       stl_rel_tol=2e-2)
+        finally:
+            set_session_id(previous)
+        result.checks.extend(more)
+        result.exports = info
+
+
+def _face_type_counts(faces: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    counts: dict[str, int] = {}
+    for face in faces:
+        counts[str(face.get("type"))] = counts.get(str(face.get("type")), 0) + 1
+    return sorted(counts.items())
+
+
 def run_case(case: LiveCase, run_ref: list[Run], model_factory: Callable[[Run], Any] | None = None, *,
-             turn_timeout_s: float = 600.0, freecadcmd: str | None = None) -> CaseResult:
+             turn_timeout_s: float = 600.0, freecadcmd: str | None = None, engine: str = "mock") -> CaseResult:
     """One case on a fresh ``/ws/chat`` session: each turn's prompt, its
     reply, then every check on what the session holds at that point.
     ``model_factory`` makes ``run.model`` (the scripted reference model);
@@ -711,7 +918,7 @@ def run_case(case: LiveCase, run_ref: list[Run], model_factory: Callable[[Run], 
                     f"{len(over)}/{len(tokens)} over, max {max(tokens, default=0)}",
                 ))
                 result.checks.append(Check("model made at least one call", bool(tokens), f"{len(tokens)} calls"))
-                _measure_turn(case, turn, index, run, freecadcmd, result)
+                _measure_turn(case, turn, index, run, freecadcmd, result, engine)
                 outcome.turns.append(result)
     except Exception as exc:  # noqa: BLE001 — a crashed case is reported, not fatal to the suite
         outcome.error = redact(f"{type(exc).__name__}: {exc}")[:400]

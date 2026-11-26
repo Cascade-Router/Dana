@@ -1148,6 +1148,9 @@ def _feature_on_face_composite(
         "object_name": object_name,
         "face": face,
         "shape": shape_key,
+        # A cut may start from a bounding-box face that is not flat (the side
+        # of a cylinder: a radial set-screw hole); an add needs a flat face.
+        "operation": op,
         "radius": float(radius) if radius is not None else None,
         "width": float(width) if width is not None else None,
         "length": float(length) if length is not None else None,
