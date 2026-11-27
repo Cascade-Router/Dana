@@ -5805,6 +5805,14 @@ for p, n in {target_specs!r}:
     objects.append(o)
 
 Mesh.export(objects, {out_path!r})
+import json as _json
+_facts = []
+for o in objects:
+    _s = o.Shape
+    _facts.append({{"name": o.Name, "valid": bool(_s.isValid()),
+                   "closed": bool(_s.Solids) and all(_sh.isClosed() for _sh in _s.Shells),
+                   "solids": len(_s.Solids), "volume": float(_s.Volume)}})
+print("{marker}_BREP " + _json.dumps(_facts))
 print("{marker} path=" + {out_path!r})
 """
 
@@ -5825,6 +5833,16 @@ for p, n in {target_specs!r}:
     objects.append(o)
 
 Part.export(objects, {out_path!r})
+import Mesh
+Mesh.export(objects, {out_path!r} + ".dfm.stl")  # the DFM gate's mesh, deleted after
+import json as _json
+_facts = []
+for o in objects:
+    _s = o.Shape
+    _facts.append({{"name": o.Name, "valid": bool(_s.isValid()),
+                   "closed": bool(_s.Solids) and all(_sh.isClosed() for _sh in _s.Shells),
+                   "solids": len(_s.Solids), "volume": float(_s.Volume)}})
+print("{marker}_BREP " + _json.dumps(_facts))
 print("{marker} path=" + {out_path!r})
 """
 
@@ -5871,7 +5889,39 @@ def export_model(
     result = _run_freecad_script(script)
     if not result["ok"]:
         return _error(f"export_model failed: {result['error']}")
-    return _ok(format=fmt, path=str(out_path), target_count=len(paths))
+    mesh_path = out_path if fmt == "stl" else Path(str(out_path) + ".dfm.stl")
+    try:
+        dfm = _export_dfm(mesh_path, _extract_brep_facts(result["stdout"]))
+    finally:
+        if fmt != "stl":
+            mesh_path.unlink(missing_ok=True)
+    return _ok(format=fmt, path=str(out_path), target_count=len(paths), dfm=dfm)
+
+
+_BREP_FACTS_RE = re.compile(re.escape(f"{_OK_MARKER}_BREP") + r" (\[.*\])")
+
+
+def _extract_brep_facts(stdout: str) -> list[dict[str, Any]] | None:
+    """The per-object B-rep facts an export script prints (Phase 17)."""
+    m = _BREP_FACTS_RE.search(stdout or "")
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def _export_dfm(mesh_path: Path, brep: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The DFM gate's compact report for an export; an error in the gate is
+    reported in it, never raised, so the export itself still succeeds."""
+    from dana.plugins.manufacturing import dfm
+
+    try:
+        stl_export = mesh_path.suffix.lower() == ".stl" and not mesh_path.name.endswith(".dfm.stl")
+        return dfm.compact(dfm.dfm_report(mesh_path, brep=brep, slicer=None if stl_export else False))
+    except Exception as exc:  # noqa: BLE001 — the gate must not break an export
+        return {"status": "error", "summary": f"DFM check could not run: {type(exc).__name__}: {exc}"}
 
 _MODIFY_PREAMBLE = 'import FreeCAD as App\n\ndoc = App.openDocument({in_path!r})\n'
 

@@ -89,6 +89,17 @@ def _orient_stl(stl_path: str, rotation: dict[str, Any]) -> str:
     return str(out)
 
 
+def _part_dfm(stl_path: str) -> dict[str, Any]:
+    """The DFM gate on a part's exported STL (Phase 17). The pipeline slices
+    with the user's own profile afterwards, so no dry-run slice here."""
+    from dana.plugins.manufacturing import dfm
+
+    try:
+        return dfm.compact(dfm.dfm_report(stl_path, slicer=False))
+    except Exception as exc:  # noqa: BLE001 — recorded on the part, never raised
+        return {"status": "error", "summary": f"DFM check could not run: {type(exc).__name__}: {exc}"}
+
+
 def execute_manufacturing_pipeline(
     assembly_name: str,
     run_tool: RunTool,
@@ -175,6 +186,8 @@ def execute_manufacturing_pipeline(
             part["recommended_orientation"] = check.get("recommended_orientation")
             part["remediation_hint"] = check.get("remediation_hint")
         print_stl = check.get("stl_path")
+        if check.get("ok") and print_stl:
+            part["dfm"] = _part_dfm(print_stl)
         pose = _orientation_to_apply(check) if auto_orient and check.get("ok") and print_stl else None
         if pose is not None:
             try:
@@ -187,7 +200,8 @@ def execute_manufacturing_pipeline(
                     key: pose[key] for key in ("up_axis", "bed_face", "rotation", "requires_supports", "height_mm")
                 }
                 part["print_stl_path"] = print_stl
-        if check.get("ok") and print_stl and (check.get("printable") or pose is not None):
+        dfm_failed = (part.get("dfm") or {}).get("status") == "fail"
+        if check.get("ok") and print_stl and not dfm_failed and (check.get("printable") or pose is not None):
             sliced = step(
                 "slice_stl_to_gcode",
                 {"stl_filepath": print_stl, "printer_profile": printer_profile},
@@ -208,6 +222,9 @@ def execute_manufacturing_pipeline(
         failure_reasons.append(f"parts collide: {pairs}")
     if failed_steps:
         failure_reasons.append(f"failed steps: {failed_steps}")
+    dfm_failures = [p["name"] for p in parts if (p.get("dfm") or {}).get("status") == "fail"]
+    if dfm_failures:
+        failure_reasons.append(f"DFM gate failed: {dfm_failures}")
     if not_ready:
         failure_reasons.append(f"parts without G-code: {not_ready}")
     complete = not failure_reasons

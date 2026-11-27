@@ -101,3 +101,16 @@
   color: #fbbf24;
   line-height: 1.4;
 }
+
+.deliverables-bar__dfm {
+  align-self: center;
+  padding: 2px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: help;
+}
+
+.deliverables-bar__caution {
+  color: #fbbf24;
+}

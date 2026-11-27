@@ -33,6 +33,28 @@ type BomOutput = {
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
+type DfmOutput = {
+  status?: "pass" | "warn" | "fail" | "error";
+  summary?: string;
+  failures?: string[];
+  warnings?: string[];
+};
+
+// The DFM gate's verdict on the latest export (export_freecad_model's
+// "dfm" field, Phase 17): no LLM call, no extra request.
+function latestDfm(log: ServerEvent[]): DfmOutput | null {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i];
+    if (e.type === "tool_dispatch_end" && e.tool_id === "export_freecad_model" && e.status === "success") {
+      const dfm = (e.output as { dfm?: DfmOutput }).dfm;
+      if (dfm?.status) return dfm;
+    }
+  }
+  return null;
+}
+
+const DFM_LABEL: Record<string, string> = { pass: "DFM ✓", warn: "DFM ⚠", fail: "DFM ✗", error: "DFM ?" };
+
 function latestArtifact(artifacts: CadArtifact[], formats: string[]): CadArtifact | undefined {
   // useCadArtifacts lists newest first.
   return artifacts.find((a) => formats.includes(a.format.toLowerCase()));
@@ -62,6 +84,7 @@ export function DeliverablesBar({ sessionId, artifacts, log, onExportMacro, onSh
   const svg = latestArtifact(artifacts, ["svg"]);
   const dxf = latestArtifact(artifacts, ["dxf"]);
   const bom = useMemo(() => latestBom(log), [log]);
+  const dfm = useMemo(() => latestDfm(log), [log]);
   const bomCsv = bom?.path ? artifacts.find((a) => a.filename === basename(bom.path!)) : undefined;
 
   // Download the macro only for an export THIS click asked for — never for a
@@ -125,6 +148,17 @@ export function DeliverablesBar({ sessionId, artifacts, log, onExportMacro, onSh
       >
         {mesh ? mesh.format.toUpperCase() : "STL"}
       </button>
+      {dfm && (
+        <span
+          className={`deliverables-bar__dfm${
+            dfm.status === "pass" ? " deliverables-bar__good" : dfm.status === "fail" ? " deliverables-bar__bad" : " deliverables-bar__caution"
+          }`}
+          role="status"
+          title={[dfm.summary, ...(dfm.failures ?? []), ...(dfm.warnings ?? [])].filter(Boolean).join("\n")}
+        >
+          {DFM_LABEL[dfm.status ?? "error"] ?? "DFM"}
+        </span>
+      )}
       <div className="deliverables-bar__group">
         <button type="button" className="deliverables-bar__btn" disabled={!svg} onClick={onShowBlueprint}>
           Blueprint

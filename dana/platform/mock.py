@@ -680,6 +680,28 @@ def _fresh_mock_name(base: str) -> str:
     return f"{base}{index:03d}"
 
 
+def _mock_export_dfm(paths: Sequence[Path], meshes: Sequence[Any], slice_file: Path | None) -> dict[str, Any]:
+    """The DFM gate on a mock export (Phase 17). The mock has no B-rep, so
+    each source mesh stands in for its solid: valid and closed when
+    watertight, one solid per connected body. Only an STL export is
+    offered to a slicer, as on the real engine."""
+    import trimesh
+
+    from dana.plugins.manufacturing import dfm
+
+    brep = [
+        {"name": Path(p).stem.split("__")[0], "valid": bool(m.is_watertight), "closed": bool(m.is_watertight),
+         "solids": int(m.body_count), "volume": abs(float(m.volume))}
+        for p, m in zip(paths, meshes, strict=True)
+    ]
+    combined = trimesh.util.concatenate(list(meshes)) if len(meshes) > 1 else meshes[0]
+    try:
+        report = dfm.dfm_report(combined, brep=brep, slicer=None if slice_file else False, slice_path=slice_file)
+        return dfm.compact(report)
+    except Exception as exc:  # noqa: BLE001 — the gate must not break an export
+        return {"status": "error", "summary": f"DFM check could not run: {type(exc).__name__}: {exc}"}
+
+
 def _register_mock_object(name: str, path: Path, placement: Sequence[float] = (0.0, 0.0, 0.0), yaw: float = 0.0) -> None:
     """Records a freshly created object and the placement its mesh was baked
     at, so position_assembly_part can move it later."""
@@ -2955,6 +2977,7 @@ class MockFreeCADEngine(BaseCADEngine):
         import trimesh
 
         meshes = [trimesh.load(p, force="mesh") for p in paths]
+        dfm = _mock_export_dfm(paths, meshes, slice_file=None)
         if fmt == "step":
             # Same place and name the real engine's export_model uses.
             from dana.plugins.freecad import engine
@@ -2974,6 +2997,7 @@ class MockFreeCADEngine(BaseCADEngine):
                     "no analytic surfaces), read by FreeCAD and other STEP tools"
                 ),
                 **stats,
+                "dfm": dfm,
             }
 
         combined = trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]
@@ -2991,6 +3015,7 @@ class MockFreeCADEngine(BaseCADEngine):
             "target_count": len(paths),
             "driver": "mock",
             "note": _MOCK_NOTE_CAD,
+            "dfm": _mock_export_dfm(paths, meshes, slice_file=out_path),
         }
 
 
