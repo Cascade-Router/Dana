@@ -87,13 +87,13 @@ Every geometry tool is defined once in `dana/plugins/freecad/ir.py` as an IR kin
 
 | Task | Result | Turns | Max tool-schema tokens | Retries | Geometry checks |
 |---|---|---:|---:|---:|---:|
-| Single primitive + topology check | PASS | 9 | 1,997 | 0 | 6/6 |
-| Multi-feature part (holes + chamfer) | PASS | 11 | 1,915 | 1 | 5/5 |
-| Boolean cut + tool-token budget | PASS | 6 | 1,971 | 0 | 5/5 |
-| Assembly + manufacturing verdict | PASS | 17 | 1,991 | 1 | 11/11 |
-| Zero-token parametric rebuild | PASS | 11 | 1,915 | 1 | 5/5 |
-| Multi-turn edit (state block + `update_cad_parameters`) | PASS | 8 | 1,991 | 0 | 12/12 |
-| Sketch to CAD, OCR misread fixed for 0 tokens | PASS | 8 | 1,911 | 0 | 9/9 |
+| Single primitive + topology check | PASS | 9 | 1,850 | 0 | 6/6 |
+| Multi-feature part (holes + chamfer) | PASS | 11 | 1,795 | 1 | 5/5 |
+| Boolean cut + tool-token budget | PASS | 6 | 1,795 | 0 | 5/5 |
+| Assembly + manufacturing verdict | PASS | 17 | 1,795 | 1 | 11/11 |
+| Zero-token parametric rebuild | PASS | 11 | 1,795 | 1 | 5/5 |
+| Multi-turn edit (state block + `update_cad_parameters`) | PASS | 8 | 1,795 | 0 | 12/12 |
+| Sketch to CAD (graph, resolver, build; OCR misread fixed for 0 tokens) | PASS | 6 | 1,795 | 0 | 10/10 |
 
 Per-phase maxima across the seven tasks, in cl100k tokens of tool schema per call:
 
@@ -219,11 +219,43 @@ The three failures in the 12-case run:
 - **t2 enclosure (model, with a Dānā share).** It placed the lip on the outer half of the wall and left the side cutout box uncut when it hit the 30-step cap. 13 of its 31 calls were `mark_task_completed`, a no-op because the plan advances automatically: bookkeeping consumed the iteration budget. Over the whole run, 45 of 252 calls were such no-ops.
 - **t3 flange, turn 3 (Dānā, with a model share).** "Make it 12 mm thick; every hole still through" became one `update_cad_parameters` call. It raised the disc, the bore and bolt holes 1–2, but not bolt holes 3–6, leaving 3 through-holes of 7. The ≤200-token state block drops the newest calls' parameters first ("+N more calls"). After turn 2 that hid exactly the holes it missed. The model then reported every hole as updated.
 
+
+**Phase 16: the two Dānā levers, and sketch numbers taken away from the model.**
+
+*Bookkeeping.* `mark_task_completed` is no longer offered while the active task has its own tools and will advance when they succeed. It is still offered for a task with no fixed tool and after the escape hatch. The state block now gives alike calls one line (`[3,5,7] BoltHole1..3: radius=4 height=10 at 3 x,y spots`). One override id (`3,5,7.height`) edits the whole group, and the oldest lines are trimmed first. A targeted two-case run cut the no-op calls from 17.9 % to 5.5 %. The same run found a kernel-level gap: an enclosure's MultiFuse returned a shape OpenCASCADE calls invalid, the engine reported success, and every later cut failed until the step cap. A boolean with an invalid result is now refused and the document restored (`1bd211e`).
+
+*Sketch to CAD.* Before Phase 16, numbers read from a sketch passed through the LLM on their way into tool arguments. Now the VLM fills a typed Sketch Constraint Graph instead: a base kind, a list of features, and each callout's text attached to a target such as `holes.diameter`. The graph has no coordinate fields, and unknown fields are refused. Deterministic code does the rest:
+- parses the callouts (`4x Ø4.5 THRU`, `M4`, `PCD 60`, fractions, units);
+- applies ISO 273 clearances for metric threads;
+- lays out corner, bolt-circle and linear patterns;
+- checks every feature against the part, including the ligament rule (at least max(1 mm, half the hole diameter) of material);
+- returns a question for each missing value instead of guessing.
+
+`build_part_from_sketch` runs the result as ordinary recorded calls, so the part has a parameter table, Turn-2 edits, rebuilds and a macro. Tests: 46 resolver, 35 image-analysis, 8 build-tool and 4 end-to-end on real FreeCAD (M4 plate, L-bracket, PCD 60 flange, and an under-constrained sketch that asks two questions before building). The planning tool's hint grew by 12 tokens and planning stayed at 1,521.
+
+*The rerun.* Same model (`nemotron-3-ultra-550b-a55b:free`, now the default free model), real FreeCAD, `1bd211e`, $0.00. The free tier's daily cap returned 429 for 6 cases partway through. They were re-run on the same SHA after the reset, and the 429s are counted nowhere.
+
+| | Phase 15 (`5b8a24b`) | Phase 16 (`1bd211e`) |
+|---|---|---|
+| Cases passed | 9/12 (T1 3/4, T2 3/4, T3 3/4) | 7/12 (T1 3/4, T2 2/4, T3 2/4) |
+| Turns passed | 16/19 | 13/19 |
+| LLM calls per turn | 13.3 | 15.6 |
+| Max tool tokens (budget 2,000) | 1,849 | 1,849 |
+| `mark_task_completed` share of calls | 17.9 % | 8.4 % |
+| Wall-clock | 2,645 s (220 s/case) | 2,897 s (241 s/case) |
+
+Both targeted fixes held on the cases they came from. The flange's thickening turn was one `update_cad_parameters` call on the grouped holes, and the enclosure no longer spent its steps on bookkeeping. The score fell by two cases because other cases failed. Three failures are the model's: the L-bracket laid flat again, the cable clamp left its channel cylinder standing, and in the wall-thickness case's third turn the model took face-centre u, v for corner coordinates and cut a quarter hole. Two point back at Dānā:
+- `batch_pattern_array`'s circular mode centres the circle on the source object, which its schema does not say. The model put its seed hole on the bolt circle, and 4 of 6 copies fell outside the flange.
+- A boolean whose result holds two solids inside one valid shape is not flagged; the enclosure's lip left one.
+
+One run per case cannot separate a two-case drop from run-to-run variation (Phase 15 measured swings of a case or more). Both levers are open.
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases once. The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases once per phase on the stronger model (9/12, then 7/12 after fixes that held: run-to-run variation is not yet measured). The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
+- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a live sketch-reading benchmark does not exist yet.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
