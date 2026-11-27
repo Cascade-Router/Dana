@@ -1,6 +1,6 @@
 # Dānā: An Agentic CAD & Manufacturing Engineer
 
-**Repository:** `dana` · **Status:** 2026-11-26 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
+**Repository:** `dana` · **Status:** 2026-11-27 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
 
 ---
 
@@ -75,6 +75,7 @@ Every geometry tool is defined once in `dana/plugins/freecad/ir.py` as an IR kin
 - **Stability.** The BOM computes each part's mass from its volume and material and checks whether the assembly's center of mass, dropped onto the ground plane, lies inside the convex hull of its ground-contact points, with a margin.
 - **Printability.** The part is meshed and checked for closed, manifold, consistently wound geometry, build-volume fit (a PrusaSlicer profile, `DANA_PRINTER_BED_MM`, or a Prusa MK4) and overhangs beyond 45°; the six principal orientations are scored and the best one recommended.
 - **Drawings and robotics.** TechDraw produces dimensioned orthographic and isometric sheets with a title block filled from the BOM (without FreeCAD, the same sheet is projected from the mock's mesh, with silhouettes and dashed hidden lines); `export_assembly_to_urdf` writes one link per part with its mesh, mass and inertia tensor, joined by the kinematic joints the agent declared.
+- **DFM gate.** Every STL or STEP export carries a deterministic report: B-rep validity, closedness and solid count; a watertight, single-island mesh; build-volume fit; minimum wall thickness by inward rays; the share of the surface overhanging beyond 45°; and, when a slicer is installed, a dry-run slice with its print time and filament estimate. A failing part is not sliced by the pipeline.
 - **Pipeline.** `run_full_manufacturing_pipeline` chains BOM → collisions → URDF → drawing → per-part printability → slicing, and reports `complete: false` with a reason (for example, colliding parts) rather than a partial success. It stops at G-code: sending a job to a printer is a separate call that always asks the user.
 
 ---
@@ -250,14 +251,36 @@ Both targeted fixes held on the cases they came from. The flange's thickening tu
 
 One run per case cannot separate a two-case drop from run-to-run variation (Phase 15 measured swings of a case or more). Both levers are open.
 
+
+**Phase 17: two runs per case, and a DFM gate.**
+
+*Fixes.* A cut that splits a part into disconnected pieces is now refused, naming each piece's box and volume. Every result reports how many solids it holds, and the wrap-up guard counts pieces inside objects, not only objects. The `radius` description of `batch_pattern_array` says its circle is centred on the source object. Testing that on both engines found the mock turning copies about the world origin rather than the source's placement as FreeCAD does; fixed. The remaining `mark_task_completed` calls mostly came from one path: a task declaring two tools got it back after its first one. Only an undeclared tool brings it back now.
+
+*DFM gate.* Every STL or STEP export carries a deterministic report: `fail` for an invalid or open B-rep, more than one solid, or a mesh that is not watertight or falls into islands; `warn` for a part outside the build volume (220 × 220 × 250 mm by default), a wall under 1.2 mm (an inward ray from each sampled facet to the next surface), more than 2 % of the surface overhanging beyond 45°, or zero-area facets; and a slicer dry run with print time and filament grams when PrusaSlicer, Orca or CuraEngine is installed. FreeCAD reports its B-rep facts from the export run it already makes. No tool schema changed.
+
+*Two runs per case.* `--all --repeat 2` on `nemotron-3-ultra-550b-a55b:free`, real FreeCAD, `76ce22e`, $0.00:
+
+| | Phase 15 (`5b8a24b`) | Phase 16 (`1bd211e`) | Phase 17 Run 1 | Phase 17 Run 2 | Phase 17 total |
+|---|---|---|---|---|---|
+| Cases passed | 9/12 | 7/12 | 5/12 | 6/12 | 11/24 (45.8 %) |
+| Turns passed | 16/19 | 13/19 | 10/19 | 12/19 | 22/38 |
+| LLM calls per turn | 13.3 | 15.6 | 13.1 | 10.6 | 11.8 |
+| Max tool tokens (budget 2,000) | 1,849 | 1,849 | 1,842 | 1,849 | 1,849 |
+| `mark_task_completed` share | 17.9 % | 8.4 % | 2.0 % | 4.5 % | 3.1 % |
+| Wall-clock per case run | 220 s | 241 s | 190 s | 173 s | 181 s |
+
+Five of the 12 cases had different outcomes in the two runs. With that much variation, a single 12-case run cannot rank code versions: 11/24 carries a standard error of about ±10 points, and the earlier 9/12 and 7/12 lie within it. Pooled over the three phases, the model passes 27 of 48 case runs (56 %). The bookkeeping fixes are clearly visible (no-op calls down to 3.1 %, fewer calls per turn); the pass rate is not distinguishable from the earlier runs.
+
+Of the 13 failures, 9 are the model's (the L-bracket's legs laid flat in both runs, as in every phase; countersinks built as plain cylinders; a leftover PartDesign pad as a second solid). One is the pattern centre again: the flange's first run seeded its bolt pattern on the circle despite the new description, so the wording alone is not enough for this model. Three point at one Dānā convention: the model put a face feature's centre at the face's corner (u, v = (25, 10) on a 50 × 20 face) because it read u, v as corner coordinates; the engine accepted a centre exactly on the face edge and cut a quarter of the pocket. Refusing a centre on the boundary would turn those into a corrected retry. The DFM gate agreed with the harness where it applied: it failed both enclosures (a valid, closed B-rep that tessellates to a non-watertight mesh) and flagged the 0.086 mm sliver the corner hole left. On the 11 passing parts it reported 8 pass and 3 warn (overhang from a horizontal channel and from bottom-edge fillets).
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases once per phase on the stronger model (9/12, then 7/12 after fixes that held: run-to-run variation is not yet measured). The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
 - Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a live sketch-reading benchmark does not exist yet.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
-- Printability is a geometric heuristic, not a slicer simulation; slicing and printing have been tested against mocks, not real hardware.
+- Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds are not calibrated against prints, and the slicer dry run, slicing and printing have only met stand-ins, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
 
 ---
