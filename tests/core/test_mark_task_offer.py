@@ -19,6 +19,7 @@ from dana.session_context import set_session_id
 def _plan(sid: str, *, fsm: str = "executing", tasks: list[dict[str, Any]]) -> None:
     rd._PLAN_STATE_REGISTRY[sid] = {"has_plan": True, "plan_text": "plan", "fsm_state": fsm, "tasks": tasks}
     rd._PLAN_GATE_REGISTRY.pop(sid, None)
+    rd._OFF_PLAN_RUNS.pop(sid, None)
 
 
 def _task(task_id: int, status: str, tools: frozenset[str] = frozenset()) -> dict[str, Any]:
@@ -35,6 +36,7 @@ def sid() -> str:
     yield sid
     rd._PLAN_STATE_REGISTRY.pop(sid, None)
     rd._PLAN_GATE_REGISTRY.pop(sid, None)
+    rd._OFF_PLAN_RUNS.pop(sid, None)
 
 
 def test_hidden_while_the_active_task_advances_on_its_own_tool(sid: str) -> None:
@@ -109,3 +111,26 @@ def test_the_executing_payload_drops_it_and_frees_tokens(sid: str, monkeypatch: 
     names_after, tokens_after = offered()
     assert "mark_task_completed" in names_after and tokens_after > tokens
     rd._OBJECT_PATH_REGISTRY.pop(sid, None)
+
+
+def test_a_tasks_own_first_tool_does_not_bring_it_back(sid: str) -> None:
+    """Phase 16 still spent 8.4 % of calls on it: a task declaring cylinder
+    + boolean got it back after the cylinder, though the boolean advances
+    the task by itself."""
+    _plan(sid, tasks=[_task(1, "active", frozenset({"create_freecad_cylinder", "perform_freecad_boolean"})),
+                      _task(2, "pending", _BOX)])
+    rd._OFF_PLAN_RUNS.pop(sid, None)
+    rd._bump_plan_gate_counter("create_freecad_cylinder")  # declared: the task is half done
+    assert rd._plan_gate_count(sid) == 1
+    assert "mark_task_completed" in rd._unavailable_tool_ids()
+    rd._bump_plan_gate_counter("create_freecad_sketch")  # not declared: maybe done another way
+    assert "mark_task_completed" not in rd._unavailable_tool_ids()
+
+
+def test_a_new_plan_forgets_an_old_plans_off_plan_run(sid: str) -> None:
+    _plan(sid, tasks=[_task(1, "active", _BOX)])
+    rd._bump_plan_gate_counter("create_freecad_sketch")
+    assert "mark_task_completed" not in rd._unavailable_tool_ids()
+    rd._set_has_plan(True, "new plan")
+    rd._PLAN_STATE_REGISTRY[sid].update(fsm_state="executing", tasks=[_task(1, "active", _BOX)])
+    assert "mark_task_completed" in rd._unavailable_tool_ids()

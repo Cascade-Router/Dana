@@ -272,6 +272,25 @@ if not {{ step.var }}.Shape.isValid():
         "usually from faces that only touch or coincide, or operands that overlap each other in thin slivers. "
         "Make pieces overlap by at least 0.1 mm (or sit clearly apart), or join them one pair at a time."
     )
+{% if step.operation == "cut" %}
+{# Phase 17: Phase 16's live enclosure cut left two disconnected solids
+   inside one valid Part::Cut; nothing flagged it and the part was scored
+   as two pieces. A cut that leaves more pieces than its base had fails
+   here, naming each piece, and the engine restores the document. #}
+_pieces_{{ step.index }} = {{ step.var }}.Shape.Solids
+if len(_pieces_{{ step.index }}) > max(1, len(_base_{{ step.index }}.Shape.Solids)):
+    raise RuntimeError(
+        "cutting '" + _tool_{{ step.index }}.Name + "' from '" + _base_{{ step.index }}.Name + "' split the part into "
+        + str(len(_pieces_{{ step.index }})) + " separate pieces: "
+        + "; ".join(
+            "piece %d x %.6g..%.6g, y %.6g..%.6g, z %.6g..%.6g, %.6g mm3" % (
+                _k + 1, _p.BoundBox.XMin, _p.BoundBox.XMax, _p.BoundBox.YMin, _p.BoundBox.YMax,
+                _p.BoundBox.ZMin, _p.BoundBox.ZMax, _p.Volume)
+            for _k, _p in enumerate(_pieces_{{ step.index }})
+        )
+        + ". A cut must leave one connected solid: shorten or move the cutter so material still joins the pieces."
+    )
+{% endif %}
 
 {% elif step.kind == "face_profile" %}
 {% include "_face_profile_step.py.jinja2" %}
@@ -453,6 +472,7 @@ _final_obj = {{ final_var }}
 _bbox = _final_obj.Shape.BoundBox
 print("{{ marker }}_BBOX " + str([_bbox.XMin, _bbox.YMin, _bbox.ZMin, _bbox.XMax, _bbox.YMax, _bbox.ZMax]))
 print("{{ marker }}_VOLUME " + str(_final_obj.Shape.Volume))
+print("{{ marker }}_SOLIDS " + str(len(_final_obj.Shape.Solids)))
 print("{{ marker }}_NAME " + _final_obj.Name)
 {% if doc_mode == "session" %}
 print("{{ marker }} path=" + _session_path)

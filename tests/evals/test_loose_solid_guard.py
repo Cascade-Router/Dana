@@ -163,8 +163,8 @@ def test_loose_solids_and_assembly_intent() -> None:
              args={"target_object": "Plate", "operation": "fillet", "value": 0.5}),
     ]
     assert loose_solids(records) == [
-        {"name": "Pin", "type": "Part::Cylinder", "bounding_box": [4, 4, 2, 6, 6, 8]},
-        {"name": "Fillet", "type": "Part::Fillet", "bounding_box": [0, 0, 0, 10, 10, 2]},
+        {"name": "Pin", "type": "Part::Cylinder", "bounding_box": [4, 4, 2, 6, 6, 8], "solids": 1},
+        {"name": "Fillet", "type": "Part::Fillet", "bounding_box": [0, 0, 0, 10, 10, 2], "solids": 1},
     ]
     assert set(final_solids(records)) == {"Pin", "Fillet"} and not has_assembly(records)
     assert has_assembly([*records, _rec("create_assembly_mate", name="Mate")])

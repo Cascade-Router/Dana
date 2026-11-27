@@ -192,8 +192,20 @@ def loose_solids(records: list[CadCallRecord]) -> list[dict[str, Any]]:
             "name": name,
             "type": str(rec.result.get("type") or rec.tool_id),
             "bounding_box": rec.result.get("bounding_box"),
+            "solids": solid_count(rec),
         })
     return out
+
+
+def solid_count(rec: CadCallRecord) -> int:
+    """How many disconnected solids the object a call made holds, as its
+    engine reported (Phase 17). 1 when unreported, and for a pattern, whose
+    copies are separate by design."""
+    if rec.tool_id == "batch_pattern_array":
+        return 1
+    geometry = rec.result.get("geometry") if isinstance(rec.result, dict) else None
+    count = geometry.get("solids") if isinstance(geometry, dict) else None
+    return int(count) if isinstance(count, int) and count > 0 else 1
 
 
 # Calls that only make sense between separate bodies: an assembly, a mate or
@@ -209,4 +221,4 @@ def has_assembly(records: list[CadCallRecord]) -> bool:
     return any(rec.ok and rec.tool_id in ASSEMBLY_TOOLS for rec in records)
 
 
-__all__ = ("CadCallLog", "CadCallRecord", "final_solids", "has_assembly", "loose_solids")
+__all__ = ("CadCallLog", "CadCallRecord", "final_solids", "has_assembly", "loose_solids", "solid_count")

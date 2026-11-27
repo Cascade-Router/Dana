@@ -2074,7 +2074,11 @@ def _manual_completion_redundant(session_id: str | None = None) -> bool:
         entry.get("fsm_state") == "executing"
         and bool(active.get("expected_tool_ids"))
         and not active.get("tool_escape_hatch")  # its own tool keeps failing
-        and _plan_gate_count(sid) == 0
+        # Only a tool the task did not declare means the work may be done
+        # some other way. Phase 16's run still showed it on 8.4 % of calls:
+        # a task declaring cylinder + boolean got it back after the
+        # cylinder, though the boolean would advance the task by itself.
+        and _OFF_PLAN_RUNS.get(sid) != active.get("id")
     )
 
 
@@ -3127,6 +3131,7 @@ def _get_has_plan(session_id: str | None = None) -> bool:
 def _set_has_plan(status: bool, plan_text: str, session_id: str | None = None) -> None:
     sid = session_id if session_id is not None else get_session_id()
     _PLAN_STATE_REGISTRY[sid] = {"has_plan": status, "plan_text": plan_text}
+    _OFF_PLAN_RUNS.pop(sid, None)  # a new plan reuses task ids from 1
 
 
 # Agentic Loop Breaker — Documentation Paralysis: a live cross-model run (a
@@ -4148,6 +4153,10 @@ def _cascade_retroactive_completions(session_id: str) -> str | None:
 # did.
 _PLAN_GATE_REGISTRY: dict[str, tuple[int, int]] = {}
 _PLAN_GATE_THRESHOLD = 8
+# session -> id of the active task a tool it did not declare succeeded
+# against (Phase 17): then a manual mark_task_completed may be the way
+# forward, so _manual_completion_redundant offers it again.
+_OFF_PLAN_RUNS: dict[str, int] = {}
 
 
 def _plan_gate_count(session_id: str | None = None) -> int:
@@ -4173,6 +4182,8 @@ def _bump_plan_gate_counter(tool_id: str, session_id: str | None = None) -> None
         return
     last_task_id, count = _PLAN_GATE_REGISTRY.get(sid, (None, 0))
     _PLAN_GATE_REGISTRY[sid] = (active["id"], count + 1 if last_task_id == active["id"] else 1)
+    if tool_id not in (active.get("expected_tool_ids") or ()):
+        _OFF_PLAN_RUNS[sid] = active["id"]
 
 
 def _plan_gate_check(tool_id: str, session_id: str | None = None) -> str | None:
@@ -10493,6 +10504,7 @@ _PERSISTED_SESSION_REGISTRIES: dict[str, dict[str, Any]] = {
     "bbox_measured": _BOUNDING_BOX_MEASURED_BY_SESSION,
     "collisions_validated": _COLLISIONS_VALIDATED_BY_SESSION,
     "plan_gate": _PLAN_GATE_REGISTRY,
+    "off_plan_runs": _OFF_PLAN_RUNS,
 }
 
 

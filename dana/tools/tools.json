@@ -1537,7 +1537,7 @@
           "name": "radius",
           "type": "number",
           "required": false,
-          "description_en": "Circle radius in model units for 'circular' only."
+          "description_en": "'circular' only: radius of a circle centred on the source object's own position, so put the source at the circle's centre, not on it."
         },
         {
           "name": "name",

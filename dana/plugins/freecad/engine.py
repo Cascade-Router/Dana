@@ -136,6 +136,10 @@ _VOLUME_MARKER = f"{_OK_MARKER}_VOLUME"
 
 _VOLUME_RE = re.compile(re.escape(_VOLUME_MARKER) + r" ([0-9eE+\-.]+)")
 
+_SOLIDS_MARKER = f"{_OK_MARKER}_SOLIDS"
+
+_SOLIDS_RE = re.compile(re.escape(_SOLIDS_MARKER) + r" ([0-9]+)")
+
 _SPATIAL_MARKER = f"{_OK_MARKER}_SPATIAL"
 
 _SPATIAL_RE = re.compile(re.escape(_SPATIAL_MARKER) + r" (\[.*?\])")
@@ -605,6 +609,12 @@ def _extract_placement(stdout: str) -> list[float] | None:
         return [float(v) for v in values]
     return None
 
+def _extract_solids(stdout: str) -> int | None:
+    """The solid count the Universal CAD IR template prints after the volume."""
+    m = _SOLIDS_RE.search(stdout or "")
+    return int(m.group(1)) if m else None
+
+
 def _extract_volume(stdout: str) -> float | None:
     """Parse the ``Shape.Volume`` float the Universal CAD IR template prints
     right after its BoundBox line (Fix #4 — Deterministic Post-Conditions).
@@ -906,6 +916,9 @@ def _run_freecad_script(
         # line) — callers already treat a None bounding_box/placement the
         # same lenient way.
         "volume": _extract_volume(proc.stdout) if ok else None,
+        # Phase 17: how many solids the result holds (more than 1 = separate
+        # pieces inside one object); None for a script without the marker.
+        "solids": _extract_solids(proc.stdout) if ok else None,
     }
 
 _BBOX_PRINT = (
@@ -1185,6 +1198,7 @@ def _execute_ir_tool(
             "width": y_max - y_min,
             "height": z_max - z_min,
             "volume": result.get("volume"),
+            "solids": result.get("solids"),
         }
     return result, steps, session_path
 

@@ -884,6 +884,21 @@ class MockFreeCADEngine(BaseCADEngine):
         if op == "cut" and abs(float(meshes[0].volume)) - abs(float(mesh.volume)) <= 1e-6:
             return {"ok": False, "error": missed_cut_error(
                 "apply_boolean", object_names[0], object_names[1], _bbox(meshes[0]), _bbox(meshes[1]))}
+        pieces = int(mesh.body_count)
+        if op == "cut" and pieces > max(1, int(meshes[0].body_count)):
+            # Phase 17, the FreeCAD template's rule: a cut may not split the part.
+            parts = mesh.split(only_watertight=False)
+            described = "; ".join(
+                "piece {} x {:.6g}..{:.6g}, y {:.6g}..{:.6g}, z {:.6g}..{:.6g}, {:.6g} mm3".format(
+                    k + 1, p.bounds[0][0], p.bounds[1][0], p.bounds[0][1], p.bounds[1][1],
+                    p.bounds[0][2], p.bounds[1][2], abs(float(p.volume)))
+                for k, p in enumerate(parts)
+            )
+            return {"ok": False, "error": (
+                f"apply_boolean: cutting '{object_names[1]}' from '{object_names[0]}' split the part into "
+                f"{len(parts)} separate pieces: {described}. A cut must leave one connected solid: "
+                "shorten or move the cutter so material still joins the pieces."
+            )}
         out_path = _mesh_output_path(resolved_name)
         mesh.export(out_path)
         _mock_object_registry()[resolved_name] = str(out_path)
@@ -894,6 +909,7 @@ class MockFreeCADEngine(BaseCADEngine):
             "type": feature_types[op],
             "operation": op,
             "bounding_box": _bbox(mesh),
+            "geometry": {"volume": abs(float(mesh.volume)), "solids": pieces},
             "path": str(out_path),
             "gui_shown": False,
             "driver": "mock",
@@ -2860,12 +2876,9 @@ class MockFreeCADEngine(BaseCADEngine):
         import trimesh
 
         # source_object (real engine's by-name fix — see
-        # dana.plugins.freecad.ir's "pattern" kind) is accepted for call-site
-        # signature compatibility only: this mock never has more than one
-        # object per mesh file, so there's no "wrong object" heuristic to fix
-        # here in the first place.
-        del source_object
-
+        # dana.plugins.freecad.ir's "pattern" kind): the mesh comes from
+        # source_path; the name only finds the source's placement, the pivot
+        # each copy turns about.
         # Reuses the real engine's pure offset-math helper directly — it's
         # plain arithmetic with no FreeCAD import at module scope (see
         # dana.plugins.freecad.engine's docstring), so it's exactly as safe
@@ -2889,11 +2902,20 @@ class MockFreeCADEngine(BaseCADEngine):
             pt, count_x=count_x, count_y=count_y, spacing_x=sx, spacing_y=sy, count=count, radius=radius
         )
 
+        # FreeCAD turns each copy about its own Placement.Base (a primitive's
+        # corner or base centre; the origin for a boolean result), then adds
+        # the offset, so a circle goes round the source's position. Turning
+        # about the world origin instead put a seed placed on the bolt
+        # circle back round (0, 0) here while FreeCAD went round the seed
+        # (found in Phase 17 with tests/plugins/freecad/test_pattern_centre.py).
+        pivot = [float(v) for v in (_mock_placement_registry().get(source_object) or [0.0, 0.0, 0.0])[:3]]
         copies = []
         for dx, dy, dz, rot in offsets:
             copy = base_mesh.copy()
             if rot:
-                copy.apply_transform(trimesh.transformations.rotation_matrix(math.radians(rot), [0, 0, 1]))
+                copy.apply_transform(
+                    trimesh.transformations.rotation_matrix(math.radians(rot), [0, 0, 1], point=pivot)
+                )
             copy.apply_translation([dx, dy, dz])
             copies.append(copy)
         combined = trimesh.util.concatenate(copies) if len(copies) > 1 else copies[0]

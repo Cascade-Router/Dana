@@ -1207,12 +1207,19 @@ def _loose_solids_report(session: dict[str, Any]) -> list[dict[str, Any]]:
     if not records or has_assembly(records) or _MULTI_BODY_REQUEST.search(str(session.get("turn_user_text") or "")):
         return []
     solids = loose_solids(records)
-    return solids if len(solids) > 1 else []
+    # Phase 17: count the disconnected pieces inside each object too.
+    return solids if _piece_count(solids) > 1 else []
+
+
+def _piece_count(solids: list[dict[str, Any]]) -> int:
+    return sum(s.get("solids", 1) for s in solids)
 
 
 def _loose_solids_text(solids: list[dict[str, Any]]) -> str:
     return "; ".join(
-        f"'{s['name']}' ({s['type']}, {_bbox_text(s['bounding_box']) or 'no box'})" for s in solids
+        f"'{s['name']}' ({s['type']}, {_bbox_text(s['bounding_box']) or 'no box'}"
+        + (f", {s['solids']} disconnected pieces" if s.get("solids", 1) > 1 else "") + ")"
+        for s in solids
     )
 
 
@@ -2815,7 +2822,7 @@ async def _run_react_loop(
                 {
                     "role": "system",
                     "content": (
-                        f"VALIDATION FAILED: the CAD session holds {len(loose)} separate solids, but one part was asked for: "
+                        f"VALIDATION FAILED: the CAD session holds {_piece_count(loose)} separate solids, but one part was asked for: "
                         f"{_loose_solids_text(loose)}. Finish it: cut each helper (hole, slot, countersink "
                         "cylinder) out of the main solid with perform_freecad_boolean operation='cut', fuse "
                         "pieces that belong to the part with operation='union', and remove an abandoned attempt "
@@ -2828,7 +2835,7 @@ async def _run_react_loop(
             return
         if loose:
             content = (
-                f"{content}\n\nNote: the CAD session still holds {len(loose)} separate solids, not one part: "
+                f"{content}\n\nNote: the CAD session still holds {_piece_count(loose)} separate solids, not one part: "
                 f"{_loose_solids_text(loose)}."
             )
 
