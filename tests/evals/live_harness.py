@@ -408,6 +408,8 @@ def export_checks(engine: Any, paths: list[str], basename: str, volume: float, s
     stl_path = Path(stl["path"]) if stl.get("ok") else None
     info["step_bytes"] = step_path.stat().st_size if step_path and step_path.is_file() else 0
     info["stl_bytes"] = stl_path.stat().st_size if stl_path and stl_path.is_file() else 0
+    if isinstance(stl.get("dfm"), dict):
+        info["dfm"] = stl["dfm"]  # Phase 17: the DFM gate's verdict, recorded, not scored
     checks.append(Check("STEP export non-empty", info["step_bytes"] > 0, str(step.get("error") or info["step_bytes"])))
     checks.append(Check("STL export non-empty", info["stl_bytes"] > 0, str(stl.get("error") or info["stl_bytes"])))
     if info["stl_bytes"]:

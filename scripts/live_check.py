@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="have FreeCAD read each STEP back (auto: when FreeCADCmd is installed)")
     run.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR, help="where the JSON report goes")
     run.add_argument("--keep-artifacts", action="store_true", help="keep the scratch workspace (meshes, exports)")
+    run.add_argument("--resume", type=Path, metavar="REPORT",
+                     help="continue an interrupted run: keep REPORT's finished case runs, run the rest, write REPORT")
     return parser
 
 
@@ -204,6 +206,15 @@ def price_calls(calls: list[dict[str, Any]], price_per_1m: tuple[float, float] |
             call["cost_source"] = "model price"
 
 
+def _case_dfm(turns: list[Any]) -> dict[str, Any] | None:
+    """The DFM gate's verdict on the case's last exported part (Phase 17)."""
+    for turn in reversed(turns):
+        dfm = (turn.exports or {}).get("dfm")
+        if isinstance(dfm, dict):
+            return {k: dfm.get(k) for k in ("status", "summary", "failures", "warnings")}
+    return None
+
+
 def case_record(result: Any, run_index: int, budget: int) -> dict[str, Any]:
     return {
         "id": result.case.id,
@@ -214,6 +225,7 @@ def case_record(result: Any, run_index: int, budget: int) -> dict[str, Any]:
         "error": result.error,
         "duration_s": round(result.duration_s, 2),
         "failure_modes": result.failure_modes(),
+        "dfm": _case_dfm(result.turns),
         **_calls_summary(result.calls, budget),
         "turns": [
             {
@@ -238,6 +250,10 @@ def case_record(result: Any, run_index: int, budget: int) -> dict[str, Any]:
 
 
 def build_report(records: list[dict[str, Any]], meta: dict[str, Any], budget: int) -> dict[str, Any]:
+    """The report. A case run marked ``unmeasured`` (the provider's daily
+    quota ran out) is kept for ``--resume`` but counted nowhere."""
+    every = records
+    records = [r for r in every if not r.get("unmeasured")]
     by_tier: dict[str, dict[str, int]] = {}
     for rec in records:
         tier = by_tier.setdefault(str(rec["tier"]), {"passed": 0, "total": 0})
@@ -255,10 +271,67 @@ def build_report(records: list[dict[str, Any]], meta: dict[str, Any], budget: in
             "by_tier": by_tier,
             **_calls_summary(calls, budget),
             "duration_s": round(sum(r["duration_s"] for r in records), 2),
+            "dfm": dict(Counter(str((r.get("dfm") or {}).get("status") or "none") for r in records)),
         },
+        "unmeasured": [{"id": r["id"], "run": r["run"], "reason": r["unmeasured"]} for r in every if r.get("unmeasured")],
         "failure_modes": dict(modes.most_common()),
-        "cases": records,
+        "cases": every,
     }
+
+
+# --- checkpoints and resume -----------------------------------------------------------
+
+
+def rate_limited(record: dict[str, Any]) -> bool:
+    """A non-transient HTTP 429 in any call: the provider's daily quota is
+    spent (OpenRouter's free tier), so the case was never really run."""
+    for turn in record["turns"]:
+        for call in turn["calls"]:
+            error = str(call.get("error") or "")
+            if not call.get("transient") and ("HTTP 429" in error or "Rate limit exceeded" in error):
+                return True
+    return False
+
+
+def load_resume(path: Path, *, model: str, engine: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The finished case runs of an interrupted report (unmeasured ones are
+    dropped so they run again) and its metadata. Refuses a report made with
+    another model or engine: the merged numbers would mean nothing."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("model") != model or (data.get("settings") or {}).get("engine") != engine:
+        raise ConfigError(
+            f"--resume {path.name}: it was run with {data.get('model')} on "
+            f"{(data.get('settings') or {}).get('engine')}, not {model} on {engine}"
+        )
+    return [r for r in data.get("cases", []) if not r.get("unmeasured")], data
+
+
+def run_pending(
+    cases: list[Any],
+    repeat: int,
+    records: list[dict[str, Any]],
+    run_one: Any,
+    flush: Any,
+) -> str:
+    """Run every (case, run) not already in ``records``, appending each
+    record and calling ``flush()`` after it, so a crash or a stop loses at
+    most the case in flight. Stops at the first rate-limited case (marked
+    ``unmeasured``) instead of failing the rest the same way. Returns
+    ``"complete"`` or ``"stopped_rate_limited"``."""
+    done = {(r["id"], r["run"]) for r in records}
+    for case in cases:
+        for run_index in range(1, repeat + 1):
+            if (case.id, run_index) in done:
+                continue
+            record = run_one(case, run_index)
+            if rate_limited(record):
+                record["unmeasured"] = "rate_limited"
+                records.append(record)
+                flush()
+                return "stopped_rate_limited"
+            records.append(record)
+            flush()
+    return "complete"
 
 
 def _mode_family(mode: str) -> str:
@@ -269,16 +342,18 @@ def _mode_family(mode: str) -> str:
 
 def render_table(report: dict[str, Any]) -> str:
     rows = [
-        "| Case | Tier | Run | Result | Turns | LLM calls | Max tool tokens | Over 2,000 | Prompt tok | Completion tok | Cost | Time | First failure |",
-        "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Case | Tier | Run | Result | Turns | LLM calls | Max tool tokens | Over 2,000 | Prompt tok | Completion tok | Cost | Time | DFM | First failure |",
+        "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
     ]
     for rec in report["cases"]:
         cost = "?" if rec["cost_usd"] is None else f"${rec['cost_usd']:.4f}"
         first = (rec["failure_modes"] or [""])[0]
+        result = "UNMEASURED" if rec.get("unmeasured") else "PASS" if rec["passed"] else "FAIL"
         rows.append(
-            f"| {rec['id']} | {rec['tier']} | {rec['run']} | {'PASS' if rec['passed'] else 'FAIL'} | "
+            f"| {rec['id']} | {rec['tier']} | {rec['run']} | {result} | "
             f"{len(rec['turns'])} | {rec['llm_calls']} | {rec['max_tool_schema_tokens']} | {rec['calls_over_budget']} | "
-            f"{rec['prompt_tokens']:,} | {rec['completion_tokens']:,} | {cost} | {rec['duration_s']:.0f} s | {first} |"
+            f"{rec['prompt_tokens']:,} | {rec['completion_tokens']:,} | {cost} | {rec['duration_s']:.0f} s | "
+            f"{(rec.get('dfm') or {}).get('status') or '-'} | {first} |"
         )
     s = report["summary"]
     lines = [*rows, ""]
@@ -290,6 +365,11 @@ def render_table(report: dict[str, Any]) -> str:
                  f"{s['completion_tokens']:,} completion tokens, cost {cost}, {s['duration_s']:.0f} s; "
                  f"{s.get('provider_retries', 0)} transient provider retries, "
                  f"{s.get('provider_transport_failures', 0)} calls lost to transport.")
+    if s.get("dfm"):
+        lines.append(f"DFM gate on the last exported part: {s['dfm']}.")
+    if report.get("unmeasured"):
+        lines.append(f"Unmeasured (provider quota, re-run with --resume): "
+                     f"{[(u['id'], u['run']) for u in report['unmeasured']]}.")
     lines.append("")
     lines.append("Tool-schema tokens per LLM call, by user turn:")
     for rec in report["cases"]:
@@ -387,6 +467,9 @@ def main(argv: list[str] | None = None) -> int:
         from dana.core.routing_config import load_routing_config
 
         settings = provider_settings(args, load_routing_config())
+        resumed: tuple[list[dict[str, Any]], dict[str, Any]] | None = None
+        if args.resume:
+            resumed = load_resume(args.resume, model=settings["model"], engine=args.engine)
         freecadcmd = _freecadcmd("on" if args.engine == "freecad" else args.freecad_readback)
         if settings["key_env"]:
             from dana.core.model_provider import ensure_dotenv_loaded
@@ -407,55 +490,90 @@ def main(argv: list[str] | None = None) -> int:
     budget = rd._TOOL_TOKEN_BUDGET
     started = dt.datetime.now()
     sha_at_start = _git_sha()
+    records: list[dict[str, Any]] = []
+    resumes: list[dict[str, Any]] = []
+    if resumed is not None:
+        records, previous = resumed
+        started = dt.datetime.fromisoformat(previous["started_at"])
+        resumes = [*previous.get("resumes", []),
+                   {"at": dt.datetime.now().isoformat(timespec="seconds"), "git_sha": sha_at_start,
+                    "kept_case_runs": len(records)}]
+        sha_at_start = previous.get("git_sha") or sha_at_start
+        print(f"live_check: resuming {args.resume.name}: {len(records)} finished case run(s) kept", flush=True)
+    out = args.resume or report_path(args.report_dir, started, settings["provider"], settings["model"], args.engine)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    def meta(status: str) -> dict[str, Any]:
+        info = {
+            "started_at": started.isoformat(timespec="seconds"),
+            "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "run_status": status,
+            "git_sha": sha_at_start,
+            "provider": settings["provider"],
+            "model": settings["model"],
+            "base_url": settings["base_url"],
+            "engine": "mock (trimesh + manifold3d)" if args.engine == "mock"
+            else "freecad (headless FreeCADCmd, OpenCASCADE B-rep)",
+            "settings": {"repeat": args.repeat, "engine": args.engine, "turn_timeout_s": args.turn_timeout,
+                         "freecad_readback": bool(freecadcmd),
+                         "max_react_iterations": server._MAX_REACT_ITERATIONS, "num_ctx": args.num_ctx
+                         if settings["provider"] == "local" else None},
+        }
+        if resumes:
+            info["resumes"] = resumes
+        return info
+
+    def flush(status: str = "in_progress") -> dict[str, Any]:
+        report = build_report(records, meta(status), budget)
+        tmp = out.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        os.replace(tmp, out)  # a kill mid-write never leaves a half report
+        return report
     print(f"live_check: {len(cases)} case(s) x {args.repeat} on {settings['provider']}:{settings['model']}"
           f" engine={args.engine}{' (FreeCAD STEP read-back on)' if freecadcmd else ''}", flush=True)
     before = snapshot_real_workspace()
     workspace = Path(tempfile.mkdtemp(prefix="dana-live-"))
-    records: list[dict[str, Any]] = []
+    status = "in_progress"
     try:
         with standalone_environment(workspace, installer=_installer(settings, workspace, args.engine)) as run_ref:
-            for case in cases:
-                for run_index in range(1, args.repeat + 1):
-                    print(f"  {case.id} (run {run_index}) ...", end=" ", flush=True)
-                    result = run_case(case, run_ref, turn_timeout_s=args.turn_timeout, freecadcmd=freecadcmd,
-                                      engine=args.engine)
-                    price_calls(result.calls, settings["price_per_1m"])
-                    records.append(case_record(result, run_index, budget))
-                    print(f"{'PASS' if result.passed else 'FAIL'} in {result.duration_s:.0f} s", flush=True)
+
+            def run_one(case: Any, run_index: int) -> dict[str, Any]:
+                print(f"  {case.id} (run {run_index}) ...", end=" ", flush=True)
+                result = run_case(case, run_ref, turn_timeout_s=args.turn_timeout, freecadcmd=freecadcmd,
+                                  engine=args.engine)
+                price_calls(result.calls, settings["price_per_1m"])
+                record = case_record(result, run_index, budget)
+                verdict = "RATE LIMITED" if rate_limited(record) else "PASS" if result.passed else "FAIL"
+                print(f"{verdict} in {result.duration_s:.0f} s", flush=True)
+                return record
+
+            status = run_pending(cases, args.repeat, records, run_one, flush)
     finally:
         if args.keep_artifacts:
             print(f"live_check: artifacts kept in {workspace}")
         else:
             shutil.rmtree(workspace, ignore_errors=True)
 
-    meta = {
-        "started_at": started.isoformat(timespec="seconds"),
-        "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
-        "git_sha": sha_at_start,
-        "provider": settings["provider"],
-        "model": settings["model"],
-        "base_url": settings["base_url"],
-        "engine": "mock (trimesh + manifold3d)" if args.engine == "mock" else "freecad (headless FreeCADCmd, OpenCASCADE B-rep)",
-        "settings": {"repeat": args.repeat, "engine": args.engine, "turn_timeout_s": args.turn_timeout,
-                     "freecad_readback": bool(freecadcmd),
-                     "max_react_iterations": server._MAX_REACT_ITERATIONS, "num_ctx": args.num_ctx
-                     if settings["provider"] == "local" else None},
-    }
+    if status == "in_progress":
+        status = "interrupted"  # an exception left the loop; finished cases are in the report
+    report = flush(status)
     sha_at_end = _git_sha()
-    if sha_at_end != sha_at_start:
-        meta["git_sha_at_end"] = sha_at_end  # HEAD moved while the run was going
-    report = build_report(records, meta, budget)
+    if sha_at_end != (resumes[-1]["git_sha"] if resumes else sha_at_start):
+        report["git_sha_at_end"] = sha_at_end  # HEAD moved while the run was going
     leaked = workspace_changes(before, snapshot_real_workspace())
     report["real_workspace_changes"] = leaked[:20]
-    out = report_path(args.report_dir, started, settings["provider"], settings["model"], args.engine)
-    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     print()
     print(render_table(report))
     if leaked:
         print("\nThe run changed the real workspace:", *leaked[:20], sep="\n  ")
     print(f"\nReport: {out}")
-    return 0 if report["summary"]["passed"] == len(records) and not leaked else 1
+    if status == "stopped_rate_limited":
+        print(f"\nStopped: the provider's daily quota is spent. After it resets, run the same command with "
+              f"--resume {out}", file=sys.stderr)
+        return 3
+    measured = [r for r in records if not r.get("unmeasured")]
+    return 0 if report["summary"]["passed"] == len(measured) and not leaked else 1
 
 
 if __name__ == "__main__":
