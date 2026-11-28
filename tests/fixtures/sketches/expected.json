@@ -1,0 +1,149 @@
+{
+  "plate_m4": {
+    "title": "100 x 60 x 5 plate, 4x M4 clearance holes 8 mm from the edges",
+    "graph": {
+      "base": {
+        "kind": "plate",
+        "name": "MountPlate"
+      },
+      "features": [
+        {
+          "id": "holes",
+          "kind": "hole",
+          "pattern": "symmetric_4_corner"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "base.length",
+          "text": "100"
+        },
+        {
+          "target": "base.width",
+          "text": "60"
+        },
+        {
+          "target": "base.thickness",
+          "text": "5"
+        },
+        {
+          "target": "holes.diameter",
+          "text": "4x M4"
+        },
+        {
+          "target": "holes.edge_margin",
+          "text": "8"
+        }
+      ]
+    },
+    "extents": [
+      5,
+      60,
+      100
+    ],
+    "volume": 29681.913743824032
+  },
+  "l_bracket": {
+    "title": "60 x 40 x 50 L-bracket, 2x M5 in the base, Ø10 in the upright",
+    "graph": {
+      "base": {
+        "kind": "l_bracket",
+        "name": "Bracket"
+      },
+      "features": [
+        {
+          "id": "base_holes",
+          "kind": "hole",
+          "pattern": "linear",
+          "count": 2
+        },
+        {
+          "id": "wall_hole",
+          "kind": "hole",
+          "face": "upright"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "base.length",
+          "text": "60"
+        },
+        {
+          "target": "base.width",
+          "text": "40"
+        },
+        {
+          "target": "base.height",
+          "text": "50"
+        },
+        {
+          "target": "base.thickness",
+          "text": "5"
+        },
+        {
+          "target": "base_holes.diameter",
+          "text": "2x M5"
+        },
+        {
+          "target": "base_holes.spacing",
+          "text": "20"
+        },
+        {
+          "target": "wall_hole.diameter",
+          "text": "Ø10"
+        }
+      ]
+    },
+    "extents": [
+      40,
+      50,
+      60
+    ],
+    "volume": 20369.717973873547
+  },
+  "flange_pcd60": {
+    "title": "Ø80 x 10 flange, Ø30 bore, 6x Ø8 on PCD 60",
+    "graph": {
+      "base": {
+        "kind": "flange",
+        "name": "Flange"
+      },
+      "features": [
+        {
+          "id": "bolts",
+          "kind": "hole",
+          "pattern": "bolt_circle",
+          "count": 6
+        }
+      ],
+      "callouts": [
+        {
+          "target": "base.diameter",
+          "text": "Ø80"
+        },
+        {
+          "target": "base.thickness",
+          "text": "10"
+        },
+        {
+          "target": "base.bore_diameter",
+          "text": "Ø30"
+        },
+        {
+          "target": "bolts.diameter",
+          "text": "6x Ø8 THRU"
+        },
+        {
+          "target": "bolts.bolt_circle_diameter",
+          "text": "PCD 60"
+        }
+      ]
+    },
+    "extents": [
+      10,
+      80,
+      80
+    ],
+    "volume": 40180.970039413456
+  }
+}
