@@ -210,7 +210,8 @@ The first model run also found a harness bug: FreeCAD's mesher prints progress w
 | `nemotron-3.5-lightning:free` | smoke ×3 | 2/9 (T1 0/3, T2 0/3, T3 2/3) | 5/12 | 20.4 | 1,850 | 178 s | loose solids, then the 30-step cap (5 of 7 failures) |
 | `nemotron-3-ultra-550b-a55b:free` | smoke ×2 | **6/6** | 8/8 | 13.4 | 1,844 | 155 s | none |
 | `nemotron-3-ultra-550b-a55b:free` | all 12, once | **9/12** (T1 3/4, T2 3/4, T3 3/4) | 16/19 | 13.3 | 1,849 | 220 s | see below |
-| `qwen2.5-coder:14b` (local) | not run | | | | | | Ollama's server was not running |
+| `qwen2.5-coder:14b` (local, RC1) | smoke ×1 | 0/3 | 0/4 | 20.0 | 1,849 | 416 s | `cancel_active_task` loops (breaker), loose solids, 30-step cap |
+| `qwen2.5-coder:7b` (local, RC1) | smoke ×1 | 0/3 | 0 | 9.5 | 1,849 | 631 s | loose cylinders; two calls stalled for 600 s |
 
 No call went over 2,000 tool tokens (604 calls). One transient provider error was retried; no call was lost to the network. The same Dānā code and kernel score 2/9 or 6/6 on the same three cases depending on the model, so on those cases most of the remaining failure rate belongs to the weak model.
 
@@ -284,16 +285,58 @@ Of the 13 failures, 9 are the model's (the L-bracket's legs laid flat in both ru
 
 *Calibration.* On real FreeCAD the 12 reference parts are all valid B-reps, and the DFM gate passes 9 and warns on 3: a 1 mm enclosure lip, a horizontal cable channel's ceiling (5.7 % overhang) and bottom-edge fillets (3.8 %). Each warning is a real printing concern on a correct part; none of the 12 fails. Without a slicer installed, the thresholds are checked against known-good geometry only.
 
-*Sketch to CAD, measured end to end.* Three committed sketches (an M4 plate, an L-bracket and a PCD 60 flange) go through the resolver, the build and the DFM gate: 3/3 on the mock and on FreeCAD, with volume errors of 0.0 %, 0.001 % and -0.041 %. `scripts/sketch_eval.py --live` sends the same images to a vision model and scores its graph field by field; it has not been run live yet.
+*Sketch to CAD, measured end to end.* Three committed sketches (an M4 plate, an L-bracket and a PCD 60 flange) go through the resolver, the build and the DFM gate: 3/3 on the mock and on FreeCAD, with volume errors of 0.0 %, 0.001 % and -0.041 %. `scripts/sketch_eval.py --live` sends the same images to a vision model and scores its graph field by field; it has not been run live yet (RC1 ran it on a local model, below).
+
+**RC1: launch prep, measured against a real slicer and a local model.**
+
+*Two contracts.* Phase 17's enclosure failed the DFM gate because its four lip boxes met only corner to corner. OpenCASCADE called the union valid, but four vertical edges were each shared by four faces, so no tessellation of it is watertight. A boolean that leaves an edge with more than two faces is now refused on FreeCAD and the mock, naming the edges and asking for a 0.1 mm overlap; a lip run through the corners exports watertight. `batch_pattern_array` folds `center_x`/`center_y`/`center_z` into `center` before validation, the spelling Phase 18's failing flange run used, at no schema cost (the executing peak is still 1,850).
+
+*A real slicer.* PrusaSlicer 2.9.7 is found in its per-user Windows install, which is not on PATH. Without a filament profile its G-code says `; total filament used [g] = 0.00`, so grams now come from the cm³ line at 1.24 g/cm³ (PLA; `DANA_FILAMENT_DENSITY` overrides), and its "Detected print stability issues" console warning becomes a DFM warning. Calibration on the 12 reference parts (431 s):
+
+| Part | DFM | Min wall mm | Overhang % | PrusaSlicer 2.9.7 | Est. time | Filament g |
+|---|---|---:|---:|---|---:|---:|
+| t1_mounting_plate | pass | 5 | 0.0 | sliced, no stability issues | 82 m 45 s | 20.14 |
+| t1_l_bracket_gusset | pass | 5 | 0.0 | sliced, no stability issues | 40 m 00 s | 12.04 |
+| t1_flanged_spacer | pass | 5 | 0.0 | sliced, no stability issues | 41 m 04 s | 9.73 |
+| t1_shaft_collar | pass | 3.015 | 0.9 | sliced, no stability issues | 14 m 26 s | 4.02 |
+| t2_enclosure | warn (1 mm lip) | 1 | 0.1 | sliced, no stability issues | 132 m 18 s | 31.89 |
+| t2_sensor_bracket | pass | 5.569 | 0.0 | sliced, no stability issues | 32 m 47 s | 8.16 |
+| t2_cable_clamp | warn (overhang) | 2.58 | 5.7 | sliced, no stability issues | 32 m 54 s | 8.38 |
+| t2_motor_mount | pass | 5 | 1.1 | sliced, no stability issues | 46 m 36 s | 11.35 |
+| t3_wall_thickness | pass | 3.5 | 0.0 | sliced, no stability issues | 73 m 25 s | 20.68 |
+| t3_hole_spacing_fillets | warn (overhang) | 8 | 3.8 | sliced, no stability issues | 90 m 48 s | 25.15 |
+| t3_face_cutout | pass | 7 | 0.5 | sliced, no stability issues | 59 m 37 s | 20.11 |
+| t3_flange_bolt_count | pass | 5.998 | 0.0 | sliced, no stability issues | 100 m 47 s | 26.16 |
+
+All 12 sliced, and PrusaSlicer reported no stability issues on any of them. The gate's two overhang warnings, 5.7 % on the clamp's channel roof and 3.8 % under the plate's bottom fillets, did not trouble the slicer, so the 2 % threshold looks conservative; it is kept until printed parts say otherwise. Times and grams use PrusaSlicer's default print settings.
+
+*The local lane.* The first air-gapped run: Ollama on an 8 GB RTX 2080 SUPER, real FreeCAD, the 3-case smoke set, `--num-ctx 8192`:
+
+| Same 3 smoke cases, real FreeCAD, $0 | Cloud free: `nemotron-3-ultra-550b-a55b:free` (Phase 18, `bec43d5`) | Local: `qwen2.5-coder:14b` (`da98925`) | Local: `qwen2.5-coder:7b` (`da98925`, run with an unrelated script edit in the tree) |
+|---|---|---|---|
+| Cases passed | **3/3** | 0/3 | 0/3 |
+| LLM calls (per turn) | 48 (12.0) | 80 (20.0) | 38 (two turns lost to 600 s stalled calls) |
+| Max tool-schema tokens | 1,846 | 1,849 | 1,849 |
+| Prompt tokens per call, median / max (Ollama's count) | n/a | 7,379 / 11,847 | 6,927 / 11,047 |
+| Latency per call, median / max | n/a | 7.6 s / 105 s | 4.7 s / 600 s |
+| Wall-clock | 331 s | 1,247 s | 1,894 s |
+| Network | cloud | none (air-gapped) | none (air-gapped) |
+| Main failure | none | `cancel_active_task` loops (breaker), loose solids, 30-step cap | loose cylinders, stalled calls |
+
+Both local models failed every case. The tool budget held, but Ollama counted prompts of a median 7.4k and a maximum 11.8k tokens against an 8,192-token window: the system prompt, state block and history, not the tools, outgrow the window the design targets. The 14b (about 9 GB) also partly runs on the CPU here. The local lane needs a whole-prompt budget before its models' tool use can be judged.
+
+*Sketch reading, live and local.* `sketch_eval.py --live --local-only` pins the read to Ollama, so it costs $0 by construction. `qwen2.5vl` answered all three sketches, and the schema refused each graph (numbers in `base`, invented target names, "t = 10" as a callout): 0/3, and nothing unchecked reached CAD.
+
+*A print pack.* `reports/print_pack/` (gitignored) holds STL and STEP for four reference parts replayed on real FreeCAD: the mounting plate, the hole-spacing plate after its turn-2 edit with real fillets, the enclosure with its 1 mm lip, and the cable clamp. Each is watertight and sliced, and a caliper checklist lists its nominal dimensions with blank Measured and Delta columns.
 
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
-- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a starter live benchmark (three sketches, `scripts/sketch_eval.py --live`) exists but has not been run against a vision model.
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` and `:7b` scored 0/3 on the smoke set in RC1, with prompts overflowing their 8k window, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
+- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a starter live benchmark (three sketches, `scripts/sketch_eval.py --live`) has so far met only a small local VLM, which scored 0/3 (every graph refused by the schema).
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
-- Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds pass 9 of the 12 known-good reference parts and warn on 3 for real reasons, but are not calibrated against prints, and the slicer dry run, slicing and printing have only met stand-ins, not real hardware.
+- Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds pass 9 of the 12 known-good reference parts and warn on 3 for real reasons, and a real PrusaSlicer 2.9.7 slices all 12 with no stability issues, so the overhang threshold looks conservative. Neither threshold is calibrated against prints yet (a print pack with a caliper checklist is ready), and printer dispatch has only met stand-ins.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
 
 ---
