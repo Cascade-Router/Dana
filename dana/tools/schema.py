@@ -352,6 +352,36 @@ def coerce_stringified_arrays(spec: ToolSpec, arguments: dict[str, Any]) -> dict
     return coerced if coerced is not None else arguments
 
 
+# Scalar spellings folded into an array parameter before validation (RC1):
+# Phase 18's live flange sent batch_pattern_array center_x/center_y/center_z
+# for its `center` array, was refused as unknown arguments, and its retry
+# was lost to a dropped connection. Folded here, they cost no schema tokens.
+ARRAY_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "batch_pattern_array": {"center": ("center_x", "center_y", "center_z")},
+}
+
+
+def fold_array_aliases(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
+    """``arguments`` with scalar alias keys (``center_x``, ``center_y``,
+    optional ``center_z``) folded into their array parameter (``center``),
+    in order. Only when the array itself is absent and x and y are both
+    given; otherwise left alone (the unknown keys are then reported as
+    usual). Values are passed through for the tool to parse."""
+    aliases = ARRAY_ALIASES.get(spec.id)
+    if not aliases or not arguments:
+        return arguments
+    out: dict[str, Any] | None = None
+    for target, keys in aliases.items():
+        present = [k for k in keys if k in arguments]
+        if not present or target in arguments or not all(k in arguments for k in keys[:2]):
+            continue
+        out = out if out is not None else dict(arguments)
+        out[target] = [arguments[k] for k in keys if k in arguments]
+        for k in present:
+            out.pop(k, None)
+    return out if out is not None else arguments
+
+
 def unexpected_argument_names(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:
     """The keys of ``arguments`` that ``spec`` does not declare, sorted."""
     declared = {p.name for p in spec.parameters}

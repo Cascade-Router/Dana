@@ -272,6 +272,28 @@ if not {{ step.var }}.Shape.isValid():
         "usually from faces that only touch or coincide, or operands that overlap each other in thin slivers. "
         "Make pieces overlap by at least 0.1 mm (or sit clearly apart), or join them one pair at a time."
     )
+{# RC1: Phase 17's live enclosure fused four 1 mm lip boxes that met only
+   corner to corner. OpenCASCADE called the result valid, but each corner
+   edge was shared by four faces, so every tessellation of it was
+   non-manifold: the STL was not watertight and the DFM gate failed the
+   part. An edge with more than two faces fails here instead. #}
+_shape_{{ step.index }} = {{ step.var }}.Shape
+_nonmanifold_{{ step.index }} = [
+    _e for _e in _shape_{{ step.index }}.Edges if len(_shape_{{ step.index }}.ancestorsOfType(_e, Part.Face)) > 2
+]
+if _nonmanifold_{{ step.index }}:
+    raise RuntimeError(
+        "the " + {{ step.operation|pyrepr }} + " left " + str(len(_nonmanifold_{{ step.index }}))
+        + " edge(s) shared by more than two faces, where pieces touch only along a line: "
+        + "; ".join(
+            "x %.6g..%.6g, y %.6g..%.6g, z %.6g..%.6g" % (
+                _e.BoundBox.XMin, _e.BoundBox.XMax, _e.BoundBox.YMin, _e.BoundBox.YMax,
+                _e.BoundBox.ZMin, _e.BoundBox.ZMax)
+            for _e in _nonmanifold_{{ step.index }}[:4]
+        )
+        + ". Such a part cannot be meshed watertight for printing. Make the touching pieces overlap by at "
+        "least 0.1 mm (e.g. run one lip box through the corner), or move them apart."
+    )
 {% if step.operation == "cut" %}
 {# Phase 17: Phase 16's live enclosure cut left two disconnected solids
    inside one valid Part::Cut; nothing flagged it and the part was scored

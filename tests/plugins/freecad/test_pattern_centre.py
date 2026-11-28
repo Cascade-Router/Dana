@@ -117,3 +117,37 @@ def test_center_is_refused_for_a_linear_pattern_and_kept_for_rebuilds() -> None:
     rec = CadCallRecord("batch_pattern_array", {"source_object": "S", "pattern_type": "circular", "count": 4,
                                                 "radius": 10, "center": [5, 5]}, True, {"name": "P"})
     assert ir._pattern_from_record(rec, 3)["center"] == [5.0, 5.0]
+
+
+@pytest.mark.parametrize("kind", ["mock", "freecad"])
+@pytest.mark.parametrize(("scalars", "expected"), [({"center_x": "0", "center_y": "0"}, [0.0, 0.0, 0.0]),
+                                                   ({"center_x": 0, "center_y": 0, "center_z": 0}, [0.0, 0.0, 0.0])],
+                         ids=["xy-strings", "xyz"])
+def test_scalar_center_aliases_fold_into_center(
+    kind: str, scalars: dict[str, Any], expected: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RC1: Phase 18's live flange sent center_x/center_y/center_z."""
+    cad, log = _cad(kind, monkeypatch), CadCallLog()
+
+    def run(tool: str, args: dict[str, Any]) -> Any:
+        return rd.dispatch_tool_call(ToolCall(tool, args), cad, None, call_log=log)
+
+    assert run("create_freecad_cylinder", {"name": "Seed", "radius": 4, "height": 10, "placement_x": 30}).ok
+    pattern = run("batch_pattern_array", {"source_object": "Seed", "pattern_type": "circular", "count": 6,
+                                          "radius": 30, "name": "Bolts", **scalars})
+    assert pattern.ok, pattern.message
+    assert pattern.payload["pattern_center"] == pytest.approx(expected, abs=1e-6)
+    # Recorded as the array, so rebuilds and the macro replay it.
+    assert "center" in log.records[-1].arguments and "center_x" not in log.records[-1].arguments
+
+
+def test_alias_folding_rules() -> None:
+    from dana.tools.schema import fold_array_aliases, load_tool_registry
+
+    spec = load_tool_registry()["batch_pattern_array"]
+    assert fold_array_aliases(spec, {"center_x": 1, "center_y": 2})["center"] == [1, 2]
+    assert fold_array_aliases(spec, {"center_x": 1, "center_y": 2, "center_z": 3})["center"] == [1, 2, 3]
+    only_x = {"center_x": 1}
+    assert fold_array_aliases(spec, only_x) is only_x  # left for the unknown-argument error
+    both = {"center": [0, 0], "center_x": 5, "center_y": 5}
+    assert fold_array_aliases(spec, both) is both  # an explicit center wins; the scalars are reported

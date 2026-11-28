@@ -87,6 +87,7 @@ from dana.tools.schema import (
     ToolParameterSpec,
     ToolSpec,
     coerce_stringified_arrays,
+    fold_array_aliases,
     load_tool_registry,
     openai_tools_schema,
     to_openai_function_schema,
@@ -10109,7 +10110,7 @@ def dispatch_tool_call(
     # for these same tool_ids is still validated normally.
     _tool_spec = _native_tool_spec(call.tool_id)
     if _tool_spec is not None:
-        call.arguments = coerce_stringified_arrays(_tool_spec, call.arguments)
+        call.arguments = fold_array_aliases(_tool_spec, coerce_stringified_arrays(_tool_spec, call.arguments))
         _injected = _CONTEXT_INJECTED_ARGS.get(call.tool_id)
         _args_to_validate = (
             {k: v for k, v in call.arguments.items() if k not in _injected} if _injected else call.arguments

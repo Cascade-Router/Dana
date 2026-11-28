@@ -911,6 +911,14 @@ class MockFreeCADEngine(BaseCADEngine):
         if op == "cut" and abs(float(meshes[0].volume)) - abs(float(mesh.volume)) <= 1e-6:
             return {"ok": False, "error": missed_cut_error(
                 "apply_boolean", object_names[0], object_names[1], _bbox(meshes[0]), _bbox(meshes[1]))}
+        if not mesh.is_watertight:
+            # RC1, the FreeCAD template's rule: pieces that touch only along a
+            # line leave a mesh no slicer can fill.
+            return {"ok": False, "error": (
+                f"apply_boolean: the {op} left edges shared by more than two faces, where pieces touch only "
+                "along a line, so the part cannot be meshed watertight for printing. Make the touching pieces "
+                "overlap by at least 0.1 mm (e.g. run one lip box through the corner), or move them apart."
+            )}
         pieces = int(mesh.body_count)
         if op == "cut" and pieces > max(1, int(meshes[0].body_count)):
             # Phase 17, the FreeCAD template's rule: a cut may not split the part.
