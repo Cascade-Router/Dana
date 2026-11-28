@@ -129,6 +129,27 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
 
   await expectInspectorTabsFit(page);
 
+  // --- DFM chip (Phase 18): live after the geometry calls, and clickable ---
+  const dfmChip = bar.getByRole("button", { name: /^DFM / });
+  await expect(dfmChip).toBeVisible({ timeout: 15_000 });
+  await dfmChip.click();
+  const drawer = page.getByRole("dialog", { name: "DFM breakdown" });
+  await expect(drawer).toBeVisible();
+  for (const check of ["B-rep valid and closed", "Single solid", "Watertight mesh", "Minimum wall", "Overhang",
+                       "Build volume", "Slicer dry run"]) {
+    await expect(drawer.locator(".deliverables-bar__dfm-name", { hasText: check })).toHaveCount(1);
+  }
+  await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Build volume" })).toContainText(
+    "60 x 40 x 5 mm in 220 x 220 x 250 mm"
+  );
+  await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Minimum wall" })).toContainText(/mm at \(/);
+  const drawerBox = (await drawer.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(drawerBox.x).toBeGreaterThanOrEqual(0);
+  expect(drawerBox.x + drawerBox.width).toBeLessThanOrEqual(viewport.width);
+  await dfmChip.click();
+  await expect(drawer).toBeHidden();
+
   // --- Parameters tab: units, dressup warning, edit, Apply & Rebuild ---
   await page.getByRole("button", { name: /Parameters/ }).first().click();
   // A name prefix: the warning icon's label is part of the input's accessible name.
@@ -138,13 +159,19 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   await expect(page.locator(".parameters-tab__warning").first()).toBeVisible();
 
   await length.fill("80");
-  const apply = page.getByRole("button", { name: "Apply & Rebuild (0 tokens)" });
+  const apply = page.getByRole("button", { name: "Apply & Rebuild (0 LLM calls)" });
   await expect(apply).toBeEnabled();
   await apply.click();
   await expect(page.locator(".parameters-tab__status")).toHaveText(/^Rebuilt/, { timeout: 30_000 });
   await expect(length).toHaveValue("80");
   await expect(page.locator(".cost-bar__rebuilds")).toHaveText("+1 free rebuild");
   expect(session.sentFrames.some((f) => f.includes('"type":"rebuild"'))).toBe(true);
+  // The rebuild re-ran the DFM gate: the drawer shows the new size.
+  await dfmChip.click();
+  await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Build volume" })).toContainText(
+    "80 x 40 x 5 mm in 220 x 220 x 250 mm"
+  );
+  await dfmChip.click();
 
   // --- Reset to the agent's design: the changed field shows its baseline,
   // one click rebuilds back to it, still for 0 tokens ---

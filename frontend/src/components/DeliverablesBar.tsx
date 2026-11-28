@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveApiUrl } from "../lib/apiBase";
 import { resolveArtifactUrl, type CadArtifact } from "../lib/useCadArtifacts";
-import type { ServerEvent } from "../lib/useChatSocket";
+import type { DfmReport, ServerEvent } from "../lib/useChatSocket";
 import "./DeliverablesBar.css";
 
 // One-click access to what a session has produced — macro, STEP/STL,
@@ -33,25 +33,22 @@ type BomOutput = {
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-type DfmOutput = {
-  status?: "pass" | "warn" | "fail" | "error";
-  summary?: string;
-  failures?: string[];
-  warnings?: string[];
-};
-
-// The DFM gate's verdict on the latest export (export_freecad_model's
-// "dfm" field, Phase 17): no LLM call, no extra request.
-function latestDfm(log: ServerEvent[]): DfmOutput | null {
+// The DFM gate's verdict on the part as it stands (Phase 17/18): from the
+// latest export, the automatic STEP export after a geometry call, or a
+// zero-LLM rebuild. No LLM call, no extra request.
+function latestDfm(log: ServerEvent[]): DfmReport | null {
   for (let i = log.length - 1; i >= 0; i--) {
     const e = log[i];
-    if (e.type === "tool_dispatch_end" && e.tool_id === "export_freecad_model" && e.status === "success") {
-      const dfm = (e.output as { dfm?: DfmOutput }).dfm;
+    if (e.type === "rebuild_result" && e.dfm?.status) return e.dfm;
+    if (e.type === "tool_dispatch_end" && e.status === "success") {
+      const dfm = e.dfm ?? (e.output as { dfm?: DfmReport }).dfm;
       if (dfm?.status) return dfm;
     }
   }
   return null;
 }
+
+const CHECK_ICON: Record<string, string> = { pass: "✓", warn: "⚠", fail: "✗", skipped: "–" };
 
 const DFM_LABEL: Record<string, string> = { pass: "DFM ✓", warn: "DFM ⚠", fail: "DFM ✗", error: "DFM ?" };
 
@@ -85,6 +82,7 @@ export function DeliverablesBar({ sessionId, artifacts, log, onExportMacro, onSh
   const dxf = latestArtifact(artifacts, ["dxf"]);
   const bom = useMemo(() => latestBom(log), [log]);
   const dfm = useMemo(() => latestDfm(log), [log]);
+  const [dfmOpen, setDfmOpen] = useState(false);
   const bomCsv = bom?.path ? artifacts.find((a) => a.filename === basename(bom.path!)) : undefined;
 
   // Download the macro only for an export THIS click asked for — never for a
@@ -149,15 +147,42 @@ export function DeliverablesBar({ sessionId, artifacts, log, onExportMacro, onSh
         {mesh ? mesh.format.toUpperCase() : "STL"}
       </button>
       {dfm && (
-        <span
-          className={`deliverables-bar__dfm${
-            dfm.status === "pass" ? " deliverables-bar__good" : dfm.status === "fail" ? " deliverables-bar__bad" : " deliverables-bar__caution"
-          }`}
-          role="status"
-          title={[dfm.summary, ...(dfm.failures ?? []), ...(dfm.warnings ?? [])].filter(Boolean).join("\n")}
-        >
-          {DFM_LABEL[dfm.status ?? "error"] ?? "DFM"}
-        </span>
+        <div className="deliverables-bar__popover-anchor">
+          <button
+            type="button"
+            className={`deliverables-bar__dfm${
+              dfm.status === "pass" ? " deliverables-bar__good" : dfm.status === "fail" ? " deliverables-bar__bad" : " deliverables-bar__caution"
+            }`}
+            aria-expanded={dfmOpen}
+            aria-haspopup="dialog"
+            title={dfm.summary}
+            onClick={() => setDfmOpen((v) => !v)}
+          >
+            {DFM_LABEL[dfm.status ?? "error"] ?? "DFM"}
+          </button>
+          {dfmOpen && (
+            <div className="deliverables-bar__popover deliverables-bar__dfm-drawer" role="dialog" aria-label="DFM breakdown">
+              <div className="deliverables-bar__popover-title">DFM breakdown</div>
+              {dfm.summary && <p className="deliverables-bar__dfm-summary">{dfm.summary}</p>}
+              <ul className="deliverables-bar__dfm-checks">
+                {(dfm.checks ?? []).map((check) => (
+                  <li key={check.name} className={`deliverables-bar__dfm-check deliverables-bar__dfm-check--${check.status}`}>
+                    <span className="deliverables-bar__dfm-icon" aria-label={check.status}>
+                      {CHECK_ICON[check.status] ?? "?"}
+                    </span>
+                    <span className="deliverables-bar__dfm-name">{check.name}</span>
+                    <span className="deliverables-bar__dfm-detail">{check.detail}</span>
+                  </li>
+                ))}
+              </ul>
+              {[...(dfm.failures ?? []), ...(dfm.warnings ?? [])].map((finding) => (
+                <p key={finding} className="deliverables-bar__warning">
+                  {finding}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
       )}
       <div className="deliverables-bar__group">
         <button type="button" className="deliverables-bar__btn" disabled={!svg} onClick={onShowBlueprint}>

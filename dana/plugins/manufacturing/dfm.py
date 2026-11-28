@@ -427,24 +427,83 @@ def _summary(status: str, geometry: dict[str, Any], build: dict[str, Any], walls
     return ", ".join(parts)
 
 
+def checks(report: dict[str, Any]) -> list[dict[str, str]]:
+    """One row per gate for the DFM drawer (Phase 18): ``name``, ``status``
+    (pass / warn / fail / skipped) and a one-line ``detail``."""
+    geometry, walls, over, build = (report["geometry"], report["thin_walls"], report["overhangs"],
+                                    report["build_volume"])
+    rows: list[dict[str, str]] = []
+    if "brep_valid" in geometry:
+        ok = geometry["brep_valid"] and geometry["brep_closed"]
+        rows.append({"name": "B-rep valid and closed", "status": "pass" if ok else "fail",
+                     "detail": "isValid() and isClosed() hold" if ok else "an invalid or open B-rep solid"})
+    else:
+        rows.append({"name": "B-rep valid and closed", "status": "skipped",
+                     "detail": "no B-rep from this engine (mesh only)"})
+    solids = geometry.get("brep_solids", geometry.get("mesh_bodies"))
+    rows.append({"name": "Single solid", "status": "pass" if solids == 1 else "fail",
+                 "detail": f"{solids} solid{'s' if solids != 1 else ''}"})
+    rows.append({"name": "Watertight mesh",
+                 "status": "pass" if geometry["watertight"] and geometry["winding_consistent"] else "fail",
+                 "detail": f"{geometry['facets']:,} facets, {geometry['mesh_bodies']} island(s)"
+                 + (f", {geometry['degenerate_facets']} zero-area" if geometry["degenerate_facets"] else "")})
+    if walls.get("skipped"):
+        rows.append({"name": "Minimum wall", "status": "skipped", "detail": "mesh too dense for the ray budget"})
+    elif walls["min_mm"] is None:
+        rows.append({"name": "Minimum wall", "status": "skipped", "detail": "not measured (open mesh)"})
+    else:
+        thin = walls["min_mm"] < walls["threshold_mm"]
+        at = ", ".join(f"{c:g}" for c in walls["at"])
+        rows.append({"name": "Minimum wall", "status": "warn" if thin else "pass",
+                     "detail": f"{walls['min_mm']:g} mm at ({at}); limit {walls['threshold_mm']:g} mm"})
+    rows.append({"name": "Overhang", "status": "warn" if over["ratio"] > over["warn_ratio"] else "pass",
+                 "detail": f"{over['ratio'] * 100:.1f}% of the surface beyond {over['max_overhang_deg']:g} degrees; "
+                           f"limit {over['warn_ratio'] * 100:g}%"})
+    size = " x ".join(f"{v:g}" for v in build["size_mm"])
+    limit = " x ".join(f"{v:g}" for v in build["limit_mm"])
+    rows.append({"name": "Build volume", "status": "warn" if build["fit"] == "too_large" else "pass",
+                 "detail": f"{size} mm in {limit} mm" + (" (turned 90 degrees)" if build["fit"] == "fits_rotated" else "")})
+    slicer = report["slicer_check"]
+    if isinstance(slicer, dict):
+        if slicer.get("status") == "ok":
+            est = [f"{slicer['print_time_s'] / 60:.0f} min" if slicer.get("print_time_s") is not None else None,
+                   f"{slicer['filament_g']:g} g" if slicer.get("filament_g") is not None else None]
+            rows.append({"name": "Slicer dry run", "status": "pass",
+                         "detail": f"{slicer['slicer']}: " + (", ".join(e for e in est if e) or "sliced, no estimate")})
+        elif slicer.get("status") == "failed":
+            rows.append({"name": "Slicer dry run", "status": "fail", "detail": f"{slicer['slicer']}: {slicer.get('detail')}"})
+        else:
+            rows.append({"name": "Slicer dry run", "status": "skipped", "detail": str(slicer.get("detail") or slicer.get("status"))})
+    else:
+        detail = {"skipped_not_installed": "no slicer installed (PrusaSlicer, Orca or CuraEngine)",
+                  "not_run": "not run for this export"}.get(str(slicer), str(slicer))
+        rows.append({"name": "Slicer dry run", "status": "skipped", "detail": detail})
+    return rows
+
+
 def compact(report: dict[str, Any]) -> dict[str, Any]:
-    """What a tool result carries: status, summary, findings and the key
-    numbers, without the per-facet detail."""
+    """What a tool result carries: status, summary, findings, the key
+    numbers and the itemised checks, without the per-facet detail."""
     return {
         "status": report["status"],
         "summary": report["summary"],
         "failures": report["failures"],
         "warnings": report["warnings"],
         "min_wall_mm": report["thin_walls"]["min_mm"],
+        "min_wall_at": report["thin_walls"]["at"],
         "overhang_ratio": report["overhangs"]["ratio"],
         "fit": report["build_volume"]["fit"],
+        "size_mm": report["build_volume"]["size_mm"],
+        "limit_mm": report["build_volume"]["limit_mm"],
         "slicer_check": report["slicer_check"],
+        "checks": checks(report),
     }
 
 
 __all__ = (
     "DEFAULT_BUILD_VOLUME_MM",
     "SLICER_SKIPPED",
+    "checks",
     "compact",
     "configured_build_volume",
     "dfm_report",

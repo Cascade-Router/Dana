@@ -74,6 +74,8 @@ export function deliverablesLog(log: ServerEvent[]): ServerEvent[] {
   latest((e) => e.type === "tool_dispatch_end" && e.tool_id === "generate_assembly_bom" && e.status === "success");
   latest((e) => e.type === "python_script_exported");
   latest((e) => e.type === "rebuild_result");
+  // The DFM chip's source: the latest event carrying a DFM report.
+  latest((e) => (e.type === "tool_dispatch_end" || e.type === "rebuild_result") && Boolean(e.dfm));
   if (log.length) keep.add(log[log.length - 1]);
   return log.filter((e) => keep.has(e));
 }

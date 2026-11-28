@@ -58,6 +58,22 @@ const EMPTY_PARAMETERS: ParameterTable = { params: [], unsupported: [], reason: 
 
 // Mirrors the JSON shapes dana/api/server.py's `/ws/chat` sends —
 // keep these two in sync by hand (no shared schema generation yet).
+// The DFM gate's compact report (dana/plugins/manufacturing/dfm.py compact()).
+export type DfmCheck = { name: string; status: "pass" | "warn" | "fail" | "skipped"; detail: string };
+export type DfmReport = {
+  status?: "pass" | "warn" | "fail" | "error";
+  summary?: string;
+  failures?: string[];
+  warnings?: string[];
+  min_wall_mm?: number | null;
+  min_wall_at?: number[] | null;
+  overhang_ratio?: number;
+  fit?: string;
+  size_mm?: number[];
+  limit_mm?: number[];
+  checks?: DfmCheck[];
+};
+
 export type ServerEvent =
   | {
       type: "ready";
@@ -160,6 +176,9 @@ export type ServerEvent =
       message: string;
       duration_ms: number;
       mesh_url: string | null;
+      // Phase 18: the DFM gate's verdict on what this call left (its own
+      // export, or the automatic STEP export after a geometry call).
+      dfm?: DfmReport;
     }
   | {
       type: "hitl_approval_required";
@@ -188,6 +207,7 @@ export type ServerEvent =
       mesh_url?: string | null;
       duration_ms?: number;
       zero_token_rebuilds?: number;
+      dfm?: DfmReport | null;
     }
   | {
       type: "usage_update";

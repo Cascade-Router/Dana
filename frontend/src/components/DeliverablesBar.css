@@ -107,8 +107,58 @@
   padding: 2px 6px;
   border: 1px solid currentColor;
   border-radius: 4px;
+  background: transparent;
+  font: inherit;
   font-size: 12px;
-  cursor: help;
+  cursor: pointer;
+}
+
+.deliverables-bar__dfm-drawer {
+  min-width: 300px;
+  max-width: min(420px, calc(100vw - 32px));
+}
+
+.deliverables-bar__dfm-summary {
+  margin: 0 0 8px;
+  color: #aaa;
+  line-height: 1.4;
+}
+
+.deliverables-bar__dfm-checks {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.deliverables-bar__dfm-check {
+  display: grid;
+  grid-template-columns: 1.2em 9.5em 1fr;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.deliverables-bar__dfm-check--pass .deliverables-bar__dfm-icon {
+  color: #4ade80;
+}
+
+.deliverables-bar__dfm-check--warn .deliverables-bar__dfm-icon {
+  color: #fbbf24;
+}
+
+.deliverables-bar__dfm-check--fail .deliverables-bar__dfm-icon {
+  color: #f87171;
+}
+
+.deliverables-bar__dfm-check--skipped .deliverables-bar__dfm-icon {
+  color: #888;
+}
+
+.deliverables-bar__dfm-detail {
+  color: #bbb;
+  overflow-wrap: anywhere;
 }
 
 .deliverables-bar__caution {

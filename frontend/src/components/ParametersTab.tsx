@@ -143,7 +143,7 @@ export function ParametersTab({ table, status, onRebuild }: Props) {
       </ul>
       <div className="parameters-tab__actions">
         <button type="submit" className="parameters-tab__apply" disabled={!canRebuild}>
-          {running ? "Rebuilding…" : "Apply & Rebuild (0 tokens)"}
+          {running ? "Rebuilding…" : "Apply & Rebuild (0 LLM calls)"}
         </button>
         {changed > 0 && !running && (
           <button type="button" className="parameters-tab__reset" onClick={() => setDrafts({})}>

@@ -55,7 +55,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(_REPO_ROOT / ".env")
 load_dotenv()
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -889,6 +889,8 @@ async def _perform_rebuild(
             artifacts_registry.register_artifact(
                 step["path"], format="step", source="generated", session_id=session["session_id"]
             )
+            if isinstance(step.get("dfm"), dict):
+                session["last_dfm"] = result["dfm"] = step["dfm"]  # Phase 18: the rebuilt part's DFM
         if zero_token:
             _cost_tracking(session)["zero_token_rebuilds"] += 1
         if session.get("session_title") is not None:
@@ -912,10 +914,90 @@ async def _run_rebuild(websocket: WebSocket, session: dict[str, Any], overrides:
         "mesh_url": mesh_url,
         "duration_ms": int((time.perf_counter() - started) * 1000),
         "zero_token_rebuilds": _cost_tracking(session)["zero_token_rebuilds"],
+        "dfm": result.get("dfm"),
     }
     await websocket.send_json(event)
     _log_terminal_event(session, event)
     await websocket.send_json(_parameters_event(session))
+
+
+# --- Hybrid parametric API (Phase 18): the parameter table and DFM report
+# of a live session, and zero-LLM edits through the same rebuild the
+# Parameters tab and update_cad_parameters use. --------------------------------
+
+
+def _live_session(session_id: str) -> tuple[WebSocket | None, dict[str, Any] | None]:
+    for websocket, session in list(_active_sessions.items()):
+        if session.get("session_id") == session_id:
+            return websocket, session
+    return None, None
+
+
+def _parametric_state(session: dict[str, Any]) -> dict[str, Any]:
+    table = _parameters_event(session)
+    table.pop("type", None)
+    tracking = _cost_tracking(session)
+    return {
+        "session_id": session["session_id"],
+        "parameters": table,
+        "dfm": session.get("last_dfm"),
+        "llm_calls": tracking["llm_calls"],
+        "zero_token_rebuilds": tracking["zero_token_rebuilds"],
+    }
+
+
+@app.get("/api/parametric/{session_id}")
+async def get_parametric(session_id: str) -> dict[str, Any]:
+    """The live session's editable parameters (grouped per call, with
+    baselines) and its latest DFM report."""
+    _websocket, session = _live_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="no live session with that id")
+    return _parametric_state(session)
+
+
+@app.post("/api/parametric/{session_id}/rebuild")
+async def post_parametric_rebuild(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Apply parameter edits with zero LLM calls: update the call log's
+    values, rebuild in FreeCAD (or the mock), export, run the DFM gate, and
+    return the new preview, DFM report and parameter state. Queued behind
+    the session's running turn, like the WebSocket rebuild."""
+    websocket, session = _live_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="no live session with that id")
+    raw = body.get("overrides") if isinstance(body, dict) else None
+    if not isinstance(raw, dict) or not raw:
+        raise HTTPException(status_code=400, detail='send {"overrides": {"<id or label>": <number>}}')
+    if session.get("call_log") is None:
+        raise HTTPException(status_code=409, detail="Nothing to rebuild yet.")
+    overrides, error = _resolve_parameter_overrides(session, {"overrides": raw})
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    previous = session.get("turn_task")
+
+    async def _run() -> tuple[dict[str, Any], str | None, int]:
+        if previous is not None and not previous.done():
+            await asyncio.wait({previous})
+        started = time.perf_counter()
+        result, mesh_url = await _perform_rebuild(session, overrides, zero_token=True)
+        return result, mesh_url, int((time.perf_counter() - started) * 1000)
+
+    task = asyncio.create_task(_run())
+    session["turn_task"] = task  # a chat turn sent meanwhile queues behind this rebuild
+    result, mesh_url, duration_ms = await task
+    state = _parametric_state(session)
+    if websocket is not None:  # keep the open UI in step with an API edit
+        event = {"type": "rebuild_result", "ok": bool(result.get("ok")), "error": result.get("error"),
+                 "applied": result.get("applied", {}), "mesh_url": mesh_url, "duration_ms": duration_ms,
+                 "zero_token_rebuilds": state["zero_token_rebuilds"], "dfm": result.get("dfm")}
+        try:
+            await websocket.send_json(event)
+            await websocket.send_json(_parameters_event(session))
+            _log_terminal_event(session, event)
+        except Exception:  # noqa: BLE001 — the socket may have closed; the edit itself succeeded
+            pass
+    return {"ok": bool(result.get("ok")), "error": result.get("error"), "applied": result.get("applied", {}),
+            "mesh_url": mesh_url, "duration_ms": duration_ms, **state}
 
 
 def _parameter_value(raw: Any) -> Any:
@@ -1315,6 +1397,14 @@ async def _send_tool_dispatch_end(
         "duration_ms": result.duration_ms,
         "mesh_url": mesh_url,
     }
+    # Phase 18: the DFM verdict on what this call left, for the Deliverables
+    # bar's chip and drawer; a separate field, so the model's tool result
+    # does not grow.
+    if result.ok and isinstance(result.payload, dict) and isinstance(result.payload.get("dfm"), dict):
+        session["last_dfm"] = result.payload["dfm"]
+        event["dfm"] = result.payload["dfm"]
+    elif result.ok and call.tool_id in _CAD_CREATE_TOOLS and session.get("last_dfm"):
+        event["dfm"] = session["last_dfm"]
     await websocket.send_json(event)
     _log_terminal_event(session, event)
 
@@ -2049,6 +2139,8 @@ async def _execute_and_continue(
             artifacts_registry.register_artifact(
                 step["path"], format="step", source="generated", session_id=session["session_id"]
             )
+            if isinstance(step.get("dfm"), dict):
+                session["last_dfm"] = step["dfm"]  # Phase 18: live DFM after every geometry call
 
         # Automatic Visual Verification — headless, no live R3F/Tauri canvas
         # needed (unlike take_canvas_screenshot, which requires that
