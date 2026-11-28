@@ -66,7 +66,7 @@ import TerminalReveal from "../components/TerminalReveal.astro";
               Tests
             </dt>
             <dd class="mt-2 text-sm text-slate-300">
-              1,862 pytest cases, Playwright UI tests and seven offline agent evals, blocking in CI — no live model or GPU needed
+              1,884 pytest cases, Playwright UI tests and seven offline agent evals, blocking in CI — no live model or GPU needed
             </dd>
           </div>
           <div>
@@ -75,6 +75,14 @@ import TerminalReveal from "../components/TerminalReveal.astro";
             </dt>
             <dd class="mt-2 text-sm text-slate-300">
               12 parts scored by code on real FreeCAD B-rep. A free 550B model: 27 of 48 case runs over three phases (11 of 24 with two runs per case), at $0. A small free model: 2 of 9 on the 3-part smoke set.
+            </dd>
+          </div>
+          <div>
+            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
+              Edits and DFM
+            </dt>
+            <dd class="mt-2 text-sm text-slate-300">
+              Change any dimension in the Parameters panel (or one API call): FreeCAD rebuilds, exports and re-checks manufacturability with 0 LLM calls. The DFM gate passes 9 of the 12 reference parts and warns on 3 for real reasons.
             </dd>
           </div>
           <div>

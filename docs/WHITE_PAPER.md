@@ -1,6 +1,6 @@
 # Dānā: An Agentic CAD & Manufacturing Engineer
 
-**Repository:** `dana` · **Status:** 2026-11-27 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
+**Repository:** `dana` · **Status:** 2026-11-28 · **Companion:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (the system reference this paper summarizes)
 
 ---
 
@@ -273,14 +273,27 @@ Five of the 12 cases had different outcomes in the two runs. With that much vari
 
 Of the 13 failures, 9 are the model's (the L-bracket's legs laid flat in both runs, as in every phase; countersinks built as plain cylinders; a leftover PartDesign pad as a second solid). One is the pattern centre again: the flange's first run seeded its bolt pattern on the circle despite the new description, so the wording alone is not enough for this model. Three point at one Dānā convention: the model put a face feature's centre at the face's corner (u, v = (25, 10) on a 50 × 20 face) because it read u, v as corner coordinates; the engine accepted a centre exactly on the face edge and cut a quarter of the pocket. Refusing a centre on the boundary would turn those into a corrected retry. The DFM gate agreed with the harness where it applied: it failed both enclosures (a valid, closed B-rep that tessellates to a non-watertight mesh) and flagged the 0.086 mm sliver the corner hole left. On the 11 passing parts it reported 8 pass and 3 warn (overhang from a horizontal channel and from bottom-edge fillets).
 
+
+**Phase 18: closing the face-centre lever, and the parts a user touches.**
+
+*Two contracts.* A face feature whose centre lies on the face edge or corner (within 0.01 mm) is now refused like one beyond it, with the face size, the open interior range and a reminder that (u, v) are measured from the face centre. `batch_pattern_array` takes an explicit circular `center` and every circular result echoes the `pattern_center` it used. A targeted live run on the three cases these came from scored 4/6 (3/6 in Phase 17): the face cutout went from 0/2 to 2/2, and in one run the refusal fired on the top edge and the model corrected itself. The other two failures were a too-short drilling cylinder (model) and a dropped TLS connection (network); the failing flange run also sent `center_x`/`center_y` instead of `center`, which suggests accepting those aliases.
+
+*A reproducible tool surface.* A clean checkout measured planning at 968 tool tokens, the developer box at 1,521. The cause was a gitignored `.env`: its `DANA_CLOUD_PRIMARY` made the provider `openrouter`, which keeps first-sentence descriptions, while a bare checkout fell back to `ollama`, whose schemas are stripped. The eval environment now pins the cloud surface, so every machine measures the same numbers.
+
+*Edits without the model.* `GET /api/parametric/{session}` returns the parameter table and the latest DFM report; `POST .../rebuild` applies edits through the zero-token rebuild, exports, re-runs the DFM gate and returns the new preview, report and table. The Deliverables bar's DFM chip opens an itemised breakdown (B-rep validity, single solid, watertight mesh, minimum wall and where, overhang share, build volume, slicer). The wall-thickness rays are now bounded at 2 × 10^7 ray-facet tests, about 2 s; denser meshes are reported as not checked rather than under-sampled.
+
+*Calibration.* On real FreeCAD the 12 reference parts are all valid B-reps, and the DFM gate passes 9 and warns on 3: a 1 mm enclosure lip, a horizontal cable channel's ceiling (5.7 % overhang) and bottom-edge fillets (3.8 %). Each warning is a real printing concern on a correct part; none of the 12 fails. Without a slicer installed, the thresholds are checked against known-good geometry only.
+
+*Sketch to CAD, measured end to end.* Three committed sketches (an M4 plate, an L-bracket and a PCD 60 flange) go through the resolver, the build and the DFM gate: 3/3 on the mock and on FreeCAD, with volume errors of 0.0 %, 0.001 % and -0.041 %. `scripts/sketch_eval.py --live` sends the same images to a vision model and scores its graph field by field; it has not been run live yet.
+
 ---
 
 ## 6. Limitations
 
 - The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` is still unmeasured, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
-- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a live sketch-reading benchmark does not exist yet.
+- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a starter live benchmark (three sketches, `scripts/sketch_eval.py --live`) exists but has not been run against a vision model.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
-- Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds are not calibrated against prints, and the slicer dry run, slicing and printing have only met stand-ins, not real hardware.
+- Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds pass 9 of the 12 known-good reference parts and warn on 3 for real reasons, but are not calibrated against prints, and the slicer dry run, slicing and printing have only met stand-ins, not real hardware.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
 
 ---
