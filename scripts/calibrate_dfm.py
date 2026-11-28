@@ -75,14 +75,21 @@ def render(rows: list[dict[str, Any]]) -> str:
         return "-" if value is None else fmt.format(value)
 
     lines = [
-        "| Part | Ref. passes | B-rep valid | Min wall mm | Overhang % | Bed fit | DFM | Slicer |",
-        "|---|---|---|---:|---:|---|---|---|",
+        "| Part | Ref. passes | B-rep valid | Min wall mm | Overhang % | Bed fit | DFM | Slicer | Est. time | Filament g |"
+        " Slicer stability issues |",
+        "|---|---|---|---:|---:|---|---|---|---:|---:|---|",
     ]
     for r in rows:
         valid = "-" if r["brep_valid"] is None else ("yes" if r["brep_valid"] else "NO")
+        detail = r.get("slicer_detail") or {}
+        minutes = detail.get("print_time_s")
+        est = "-" if minutes is None else f"{int(minutes // 60)}m {int(minutes % 60):02d}s"
+        grams = detail.get("filament_g")
+        issues = ", ".join(detail.get("stability_issues") or []) or ("none" if detail else "-")
         lines.append(
             f"| {r['case']} | {'yes' if r['reference_passed'] else 'NO'} | {valid} | {cell(r['min_wall_mm'], '{:g}')} | "
-            f"{cell(r['overhang_pct'], '{:.1f}')} | {cell(r['fit'])} | {r['dfm_status']} | {cell(r['slicer'])} |"
+            f"{cell(r['overhang_pct'], '{:.1f}')} | {cell(r['fit'])} | {r['dfm_status']} | {cell(r['slicer'])} | "
+            f"{est} | {cell(grams, '{:g}')} | {issues} |"
         )
     counts: dict[str, int] = {}
     for r in rows:
@@ -95,6 +102,13 @@ def render(rows: list[dict[str, Any]]) -> str:
     if sliced:
         agree = sum(1 for r in sliced if (r["slicer"] == "ok") == (r["dfm_status"] != "fail"))
         lines.append(f"Slicer vs DFM: {agree}/{len(sliced)} agree (slicer ok <-> DFM not fail).")
+        overhang_flag = [r for r in sliced if r["overhang_pct"] is not None and r["overhang_pct"] > 2.0]
+        unstable = [r for r in sliced if (r.get("slicer_detail") or {}).get("stability_issues")]
+        both = {r["case"] for r in overhang_flag} & {r["case"] for r in unstable}
+        lines.append(
+            f"Overhang: DFM > 2 % on {sorted(r['case'] for r in overhang_flag)}; the slicer reported stability "
+            f"issues on {sorted(r['case'] for r in unstable)}; both on {sorted(both)}."
+        )
     else:
         lines.append(f"Slicer: skipped_not_installed. {INSTALL_HINT}")
     return "\n".join(lines)

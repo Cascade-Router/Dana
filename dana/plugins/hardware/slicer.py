@@ -45,6 +45,30 @@ _SLICER_NAMES = ("prusa-slicer-console", "prusa-slicer", "PrusaSlicer")
 _WINDOWS_DEFAULT = Path(r"C:\Program Files\Prusa3D\PrusaSlicer\prusa-slicer-console.exe")
 
 
+def windows_prusa_installs() -> list[Path]:
+    """PrusaSlicer's command-line binaries in its Windows install places,
+    newest version first (RC1): the per-user install (winget,
+    ``%LOCALAPPDATA%/Programs/PrusaSlicer/PrusaSlicer-<version>``), which is
+    not on PATH, then the all-users installer's Program Files folder."""
+    if os.name != "nt":
+        return []
+    found: list[Path] = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        base = Path(local) / "Programs" / "PrusaSlicer"
+        versions = sorted(base.glob("PrusaSlicer-*"), key=_version_key, reverse=True) if base.is_dir() else []
+        found += [v / "prusa-slicer-console.exe" for v in versions if (v / "prusa-slicer-console.exe").is_file()]
+        if (base / "prusa-slicer-console.exe").is_file():
+            found.append(base / "prusa-slicer-console.exe")
+    if _WINDOWS_DEFAULT.is_file():
+        found.append(_WINDOWS_DEFAULT)
+    return found
+
+
+def _version_key(path: Path) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", path.name)) or (0,)
+
+
 def find_slicer() -> str:
     """The slicer executable to run. Falls back to the bare name
     ``prusa-slicer`` so a missing install surfaces as FileNotFoundError."""
@@ -55,8 +79,9 @@ def find_slicer() -> str:
         found = shutil.which(name)
         if found:
             return found
-    if os.name == "nt" and _WINDOWS_DEFAULT.is_file():
-        return str(_WINDOWS_DEFAULT)
+    installs = windows_prusa_installs()
+    if installs:
+        return str(installs[0])
     return "prusa-slicer"
 
 
@@ -151,4 +176,5 @@ def slice_stl_to_gcode(
     }
 
 
-__all__ = ("DEFAULT_PROFILE", "find_slicer", "output_path_for", "profile_dir", "slice_stl_to_gcode")
+__all__ = ("DEFAULT_PROFILE", "find_slicer", "output_path_for", "profile_dir", "slice_stl_to_gcode",
+           "windows_prusa_installs")

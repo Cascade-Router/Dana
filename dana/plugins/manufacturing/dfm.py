@@ -199,17 +199,27 @@ def find_dfm_slicer() -> tuple[str, str] | None:
             found = shutil.which(name)
             if found:
                 return (kind, found)
-    return None
+    from dana.plugins.hardware.slicer import windows_prusa_installs
+
+    installs = windows_prusa_installs()  # not on PATH: a per-user or Program Files install
+    return ("prusa", str(installs[0])) if installs else None
 
 
 _TIME_RES = (
     re.compile(r";\s*estimated printing time(?: \(normal mode\))?\s*[=:]\s*(.+)", re.IGNORECASE),
     re.compile(r";\s*TIME:\s*([0-9.]+)", re.IGNORECASE),
 )
+# RC1: PrusaSlicer 2.9.7 writes "; total filament used [g] = 12.34" (the
+# older "; filament used [g]" too), and Orca "; total filament weight [g]".
+# Without a filament profile the density is 0, so grams read 0.00; the
+# volume ("; filament used [cm3] = 5.32") is then the real figure.
 _GRAMS_RES = (
-    re.compile(r";\s*filament used \[g\]\s*[=:]\s*([0-9.]+)", re.IGNORECASE),
+    re.compile(r";\s*(?:total )?filament used \[g\]\s*[=:]\s*([0-9.]+)", re.IGNORECASE),
     re.compile(r";\s*total filament weight \[g\]\s*[=:]\s*([0-9.]+)", re.IGNORECASE),
 )
+_CM3_RE = re.compile(r";\s*(?:total )?filament used \[cm3\]\s*[=:]\s*([0-9.]+)", re.IGNORECASE)
+# PLA, the gram estimate when the slicer had no density; DANA_FILAMENT_DENSITY overrides.
+DEFAULT_FILAMENT_DENSITY_G_CM3 = 1.24
 
 
 def _duration_s(text: str) -> float | None:
@@ -221,9 +231,21 @@ def _duration_s(text: str) -> float | None:
     return float(sum(float(n) * units[u] for n, u in parts)) if parts else None
 
 
-def parse_gcode_estimates(gcode: str) -> dict[str, float | None]:
-    """The print time (s) and filament (g) a slicer wrote into its G-code."""
-    time_s = grams = None
+def _filament_density() -> float:
+    try:
+        value = float(os.environ.get("DANA_FILAMENT_DENSITY") or DEFAULT_FILAMENT_DENSITY_G_CM3)
+    except ValueError:
+        return DEFAULT_FILAMENT_DENSITY_G_CM3
+    return value if value > 0 else DEFAULT_FILAMENT_DENSITY_G_CM3
+
+
+def parse_gcode_estimates(gcode: str) -> dict[str, Any]:
+    """The print time (s) and filament (g, and cm3 when given) a slicer wrote
+    into its G-code. Grams the slicer reported as 0 (no filament density in
+    its config) are computed from the volume at DANA_FILAMENT_DENSITY (PLA
+    1.24 g/cm3 by default), and ``filament_g_source`` says which."""
+    time_s = grams = cm3 = None
+    source = None
     for regex in _TIME_RES:
         m = regex.search(gcode)
         if m and (time_s := _duration_s(m.group(1))) is not None:
@@ -232,8 +254,39 @@ def parse_gcode_estimates(gcode: str) -> dict[str, float | None]:
         m = regex.search(gcode)
         if m:
             grams = float(m.group(1))
+            source = "slicer"
             break
-    return {"print_time_s": time_s, "filament_g": grams}
+    m = _CM3_RE.search(gcode)
+    if m:
+        cm3 = float(m.group(1))
+    if (grams is None or grams <= 0) and cm3:
+        density = _filament_density()
+        grams, source = round(cm3 * density, 2), f"{cm3:g} cm3 x {density:g} g/cm3"
+    out: dict[str, Any] = {"print_time_s": time_s, "filament_g": grams}
+    if cm3 is not None:
+        out["filament_cm3"] = cm3
+    if source:
+        out["filament_g_source"] = source
+    return out
+
+
+_STABILITY_RE = re.compile(r"Detected print stability issues:(.*?)(?:Consider enabling supports|\Z)", re.S)
+
+
+def parse_stability_issues(console: str) -> list[str]:
+    """PrusaSlicer's own warnings when it slices a part that needs supports
+    it was not given, e.g. "Floating bridge anchors, Loose extrusions" (RC1:
+    the real-slicer side of the DFM overhang check)."""
+    m = _STABILITY_RE.search(console or "")
+    if not m:
+        return []
+    issues: list[str] = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line or line.lower().endswith((".stl", ".3mf", ".obj")):
+            continue
+        issues += [part.strip() for part in line.split(",") if part.strip()]
+    return issues
 
 
 def slicer_dry_run(model_path: str | Path, *, timeout: float = SLICER_DRY_RUN_TIMEOUT_S) -> dict[str, Any] | str:
@@ -267,7 +320,8 @@ def slicer_dry_run(model_path: str | Path, *, timeout: float = SLICER_DRY_RUN_TI
             return {"slicer": kind, "status": "failed", "exit_code": proc.returncode,
                     "detail": detail or "no G-code written"}
         estimates = parse_gcode_estimates(gcode_files[0].read_text(encoding="utf-8", errors="replace"))
-    return {"slicer": kind, "status": "ok", **estimates}
+    issues = parse_stability_issues((proc.stdout or "") + (proc.stderr or ""))
+    return {"slicer": kind, "status": "ok", **estimates, **({"stability_issues": issues} if issues else {})}
 
 
 def _slicer_enabled() -> bool:
@@ -387,6 +441,9 @@ def dfm_report(
         slicer_check = slicer_dry_run(target) if target is not None else "not_run"
         if isinstance(slicer_check, dict) and slicer_check.get("status") == "failed":
             failures.append(f"the {slicer_check['slicer']} slicer could not slice it: {slicer_check.get('detail')}")
+        if isinstance(slicer_check, dict) and slicer_check.get("stability_issues"):
+            warnings.append(f"the {slicer_check['slicer']} slicer reports print stability issues without supports: "
+                            f"{', '.join(slicer_check['stability_issues'])}.")
 
     status = "fail" if failures else "warn" if warnings else "pass"
     summary = _summary(status, geometry, build, walls, over, slicer_check)
@@ -468,8 +525,10 @@ def checks(report: dict[str, Any]) -> list[dict[str, str]]:
         if slicer.get("status") == "ok":
             est = [f"{slicer['print_time_s'] / 60:.0f} min" if slicer.get("print_time_s") is not None else None,
                    f"{slicer['filament_g']:g} g" if slicer.get("filament_g") is not None else None]
-            rows.append({"name": "Slicer dry run", "status": "pass",
-                         "detail": f"{slicer['slicer']}: " + (", ".join(e for e in est if e) or "sliced, no estimate")})
+            issues = slicer.get("stability_issues") or []
+            rows.append({"name": "Slicer dry run", "status": "warn" if issues else "pass",
+                         "detail": f"{slicer['slicer']}: " + (", ".join(e for e in est if e) or "sliced, no estimate")
+                         + (f"; stability: {', '.join(issues)}" if issues else "")})
         elif slicer.get("status") == "failed":
             rows.append({"name": "Slicer dry run", "status": "fail", "detail": f"{slicer['slicer']}: {slicer.get('detail')}"})
         else:
@@ -509,6 +568,7 @@ __all__ = (
     "dfm_report",
     "find_dfm_slicer",
     "parse_gcode_estimates",
+    "parse_stability_issues",
     "slicer_dry_run",
     "wall_thickness",
 )

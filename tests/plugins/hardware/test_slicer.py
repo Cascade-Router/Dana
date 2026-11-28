@@ -150,6 +150,7 @@ def test_slicer_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     assert slicer.find_slicer() == "/usr/bin/prusa-slicer"
     monkeypatch.setattr(slicer.shutil, "which", lambda _name: None)
     monkeypatch.setattr(slicer, "_WINDOWS_DEFAULT", Path("Z:/nope.exe"))
+    monkeypatch.setenv("LOCALAPPDATA", "Z:/no-such-dir")  # no per-user install either (RC1)
     assert slicer.find_slicer() == "prusa-slicer"  # -> FileNotFoundError -> clean error
 
 
@@ -193,3 +194,16 @@ def test_sliced_gcode_path_is_accepted_by_dispatch_to_printer(workspace: Path) -
         result = printer_tools.dispatch_to_printer("192.168.1.50", gcode_path)
     # Got past file validation (stage "status"), i.e. the path was accepted.
     assert result["stage"] == "status", result
+
+
+def test_a_per_user_windows_install_is_found_newest_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dana.plugins.hardware import slicer
+
+    for version in ("PrusaSlicer-2.8.1", "PrusaSlicer-2.9.7"):
+        (tmp_path / "Programs" / "PrusaSlicer" / version).mkdir(parents=True)
+        (tmp_path / "Programs" / "PrusaSlicer" / version / "prusa-slicer-console.exe").write_bytes(b"")
+    monkeypatch.setattr(slicer.os, "name", "nt")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(slicer, "_WINDOWS_DEFAULT", tmp_path / "missing.exe")
+    installs = slicer.windows_prusa_installs()
+    assert [p.parent.name for p in installs] == ["PrusaSlicer-2.9.7", "PrusaSlicer-2.8.1"]

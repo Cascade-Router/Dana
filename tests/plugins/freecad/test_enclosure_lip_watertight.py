@@ -34,6 +34,7 @@ def _session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(engine, "_OUTPUT_DIR", tmp_path / "freecad_output")
     monkeypatch.setattr(rd, "_get_has_plan", lambda *_a, **_k: True)
     monkeypatch.setattr(dfm.shutil, "which", lambda _name: None)
+    monkeypatch.setattr("dana.plugins.hardware.slicer.windows_prusa_installs", lambda: [])
     monkeypatch.delenv("DANA_SLICER_PATH", raising=False)
     monkeypatch.setenv("DANA_HEADLESS", "true")
     set_session_id(f"enclosure-lip-{uuid.uuid4().hex[:8]}")

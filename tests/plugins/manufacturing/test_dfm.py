@@ -39,6 +39,7 @@ def _session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # No slicer unless a test installs one: the result must not depend on
     # what happens to be on this machine's PATH.
     monkeypatch.setattr(dfm.shutil, "which", lambda _name: None)
+    monkeypatch.setattr("dana.plugins.hardware.slicer.windows_prusa_installs", lambda: [])
     set_session_id(f"dfm-{uuid.uuid4().hex[:8]}")
     yield
     set_session_id(DEFAULT_SESSION_ID)
@@ -183,9 +184,9 @@ def test_the_slicer_hook_skips_cleanly_when_none_is_installed() -> None:
     ("gcode", "expected"),
     [
         ("; filament used [g] = 12.34\n; estimated printing time (normal mode) = 1h 2m 5s\n",
-         {"print_time_s": 3725.0, "filament_g": 12.34}),
+         {"print_time_s": 3725.0, "filament_g": 12.34, "filament_g_source": "slicer"}),
         ("; total filament weight [g] : 7.5\n; estimated printing time (normal mode) = 45m 30s\n",
-         {"print_time_s": 2730.0, "filament_g": 7.5}),
+         {"print_time_s": 2730.0, "filament_g": 7.5, "filament_g_source": "slicer"}),
         (";FLAVOR:Marlin\n;TIME:1800\n;Filament used: 1.2m\n", {"print_time_s": 1800.0, "filament_g": None}),
         ("G1 X0\n", {"print_time_s": None, "filament_g": None}),
     ],
@@ -227,7 +228,8 @@ def test_an_installed_slicer_dry_runs_the_export(tmp_path: Path, monkeypatch: py
         assert "could not fit on the bed" in report["slicer_check"]["detail"]
     else:
         assert report["status"] == "pass"
-        assert report["slicer_check"] == {"slicer": "prusa", "status": "ok", "print_time_s": 720.0, "filament_g": 3.21}
+        assert report["slicer_check"] == {"slicer": "prusa", "status": "ok", "print_time_s": 720.0, "filament_g": 3.21,
+                                          "filament_g_source": "slicer"}
         assert report["summary"].endswith("sliced (12 min, 3.21 g)")
     monkeypatch.setenv("DANA_DFM_SLICER", "0")
     assert dfm.dfm_report(stl)["slicer_check"] == "not_run"
@@ -276,3 +278,38 @@ def test_a_filleted_freecad_part_exports_with_a_bounded_dfm_check(monkeypatch: p
     assert time.perf_counter() - started < 60  # FreeCADCmd start-up included
     assert report["status"] in ("pass", "warn"), report
     assert report["min_wall_mm"] is not None and report["min_wall_mm"] > 1.2
+
+
+# --- real PrusaSlicer output (RC1) ------------------------------------------------
+
+# The summary block PrusaSlicer 2.9.7 wrote for a 40 x 30 x 10 box with its
+# default config (no filament profile, so density 0 and grams 0.00).
+_PRUSA_297_HEADER = """\
+; filament used [mm] = 2209.96
+; filament used [cm3] = 5.32
+; total filament used [g] = 0.00
+; total filament cost = 0.00
+; total filament used for wipe tower [g] = 0.00
+; estimated printing time (normal mode) = 22m 14s
+"""
+
+
+def test_real_prusaslicer_297_estimates_parse() -> None:
+    parsed = dfm.parse_gcode_estimates(_PRUSA_297_HEADER)
+    assert parsed["print_time_s"] == 22 * 60 + 14
+    assert parsed["filament_cm3"] == 5.32
+    # 0.00 g (no density in the default config) falls back to the volume at PLA's 1.24 g/cm3.
+    assert parsed["filament_g"] == pytest.approx(6.6, abs=0.01)
+    assert parsed["filament_g_source"] == "5.32 cm3 x 1.24 g/cm3"
+    with_density = _PRUSA_297_HEADER.replace("total filament used [g] = 0.00", "total filament used [g] = 6.65")
+    assert dfm.parse_gcode_estimates(with_density)["filament_g"] == 6.65
+
+
+def test_prusaslicer_stability_warnings_are_read_from_its_console() -> None:
+    console = ("90 => Exporting G-code to tee.gcode\nDetected print stability issues:\n\ntee.stl\n"
+               "Floating bridge anchors, Loose extrusions, Long bridging extrusions\n\nConsider enabling supports.\n"
+               "Slicing result exported to tee.gcode\n")
+    assert dfm.parse_stability_issues(console) == ["Floating bridge anchors", "Loose extrusions",
+                                                   "Long bridging extrusions"]
+    assert dfm.parse_stability_issues("Slicing result exported to plate.gcode\n") == []
+

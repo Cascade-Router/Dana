@@ -54,6 +54,7 @@ def test_the_calibration_tabulates_reference_parts(tmp_path: Path, monkeypatch: 
 
     monkeypatch.delenv("DANA_SLICER_PATH", raising=False)
     monkeypatch.setattr(dfm.shutil, "which", lambda _name: None)  # the same table on a box with a slicer
+    monkeypatch.setattr("dana.plugins.hardware.slicer.windows_prusa_installs", lambda: [])
     out = tmp_path / "cal.json"
     assert calibrate_dfm.main(["--engine", "mock", "--case", "t1_mounting_plate", "--case", "t2_cable_clamp",
                                "--json", str(out)]) == 0
