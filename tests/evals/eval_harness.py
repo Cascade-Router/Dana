@@ -297,6 +297,13 @@ def install(patch: Patch, setenv: SetEnv, run_ref: list[Run]) -> None:
     patch(rd, "_vision_analyze_reference_design", _sketch_reading)
     patch(subprocess, "Popen", no_subprocess)
     patch(socket.socket, "connect", loopback_only)
+    # RC1: PrusaSlicer is now found in its per-user Windows install, off PATH;
+    # offline means no slicer, so the DFM gate skips its dry run as on CI.
+    from dana.plugins.hardware import slicer
+    from dana.plugins.manufacturing import dfm
+
+    patch(dfm, "find_dfm_slicer", lambda: None)
+    patch(slicer, "windows_prusa_installs", lambda: [])
 
 
 def install_mock_cad(patch: Patch, setenv: SetEnv) -> None:
