@@ -103,8 +103,9 @@ def test_a_face_feature_off_the_face_is_refused_with_the_valid_ranges() -> None:
         "object_name": "Plate", "face": "top", "shape": "circle", "u": 112, "v": 42, "extent": 8, "operation": "cut",
         "radius": 4})
     assert bad.ok is False
-    assert ("centre (u, v) = (112, 42) is off the top face of 'Plate'. u and v are mm from the face's centre, "
-            "which is at (60, 25, 8): u must be in [-60, 60], v in [-25, 25]") in bad.payload["reason"]
+    assert ("centre (u, v) = (112, 42) is off the top face of 'Plate' (120 x 50 mm). (u, v) are measured from the "
+            "face CENTRE, not a corner") in bad.payload["reason"]
+    assert "u in (-60, 60) and v in (-25, 25)" in bad.payload["reason"]
     # Every centre of a pattern is checked, not just (u, v).
     pattern = _run(cad, log, "create_freecad_feature_on_face", {
         "object_name": "Plate", "face": "top", "shape": "circle", "u": 52, "v": 17, "extent": 8, "operation": "cut",
@@ -134,4 +135,4 @@ def test_freecad_refuses_the_same_cuts_and_leaves_the_document_alone(monkeypatch
         "object_name": "Plate", "face": "top", "shape": "circle", "u": 112, "v": 42, "extent": 8, "operation": "cut",
         "radius": 4})
     assert off_face.ok is False
-    assert "u must be in [-60, 60], v in [-25, 25]" in str(off_face.payload)
+    assert "u in (-60, 60) and v in (-25, 25)" in str(off_face.payload)

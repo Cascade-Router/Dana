@@ -50,6 +50,15 @@ DEFAULT_MAX_OVERHANG_DEG = 45.0
 DEFAULT_OVERHANG_WARN_RATIO = 0.02
 # Facets sampled for the wall-thickness rays; every facet below this.
 MAX_THICKNESS_SAMPLES = 2000
+# Work bound for the rays (Phase 18): each ray is tested against every
+# facet, about 1e7 ray-facet tests a second in numpy here, so a dense
+# filleted mesh at 2,000 rays could stall an export for a minute. The rays
+# shrink to fit MAX_RAY_FACET_TESTS (about 2 s), down to MIN_THICKNESS_SAMPLES;
+# a mesh denser than that is not ray-cast at all ("skipped_dense_mesh"):
+# testing fewer facets would let rays miss the far wall and overstate the
+# thickness, the unsafe direction.
+MAX_RAY_FACET_TESTS = 20_000_000
+MIN_THICKNESS_SAMPLES = 200
 # Rays start this far inside the surface so they don't hit their own facet.
 _RAY_EPS_MM = 1e-4
 _DEGENERATE_AREA_MM2 = 1e-9
@@ -86,10 +95,25 @@ def _load_mesh(source: Any) -> Any:
     return trimesh.load(str(source), force="mesh")
 
 
-def wall_thickness(mesh: Any, *, max_samples: int = MAX_THICKNESS_SAMPLES) -> dict[str, Any]:
+def thickness_samples(facets: int, *, max_samples: int = MAX_THICKNESS_SAMPLES,
+                      max_tests: int = MAX_RAY_FACET_TESTS) -> int:
+    """How many rays a mesh of ``facets`` gets: every facet up to
+    ``max_samples``, fewer as the mesh grows so rays x facets stays within
+    ``max_tests``; 0 (skip) when even MIN_THICKNESS_SAMPLES would not fit."""
+    if facets <= 0:
+        return 0
+    fit = max_tests // facets
+    if fit < MIN_THICKNESS_SAMPLES:
+        return 0
+    return min(facets, max_samples, fit)
+
+
+def wall_thickness(mesh: Any, *, max_samples: int = MAX_THICKNESS_SAMPLES,
+                   max_tests: int = MAX_RAY_FACET_TESTS) -> dict[str, Any]:
     """Local wall thickness from inward rays: ``min_mm`` and where, plus
     each sampled facet's thickness and area for the thin-area share. A
-    facet whose ray hits nothing (an open mesh) is skipped."""
+    facet whose ray hits nothing (an open mesh) is skipped. The work is
+    bounded by ``max_tests`` ray-facet tests (``thickness_samples``)."""
     import numpy as np
 
     triangles = np.asarray(mesh.triangles, dtype=float)
@@ -98,6 +122,10 @@ def wall_thickness(mesh: Any, *, max_samples: int = MAX_THICKNESS_SAMPLES) -> di
     count = len(triangles)
     if count == 0:
         return {"min_mm": None, "at": None, "samples": 0, "thickness": [], "areas": []}
+    max_samples = thickness_samples(count, max_samples=max_samples, max_tests=max_tests)
+    if max_samples == 0:
+        return {"min_mm": None, "at": None, "samples": 0, "thickness": [], "areas": [],
+                "skipped": "skipped_dense_mesh", "facets": count}
     picks = np.arange(count) if count <= max_samples else np.unique(
         np.linspace(0, count - 1, max_samples).round().astype(int)
     )
@@ -334,6 +362,10 @@ def dfm_report(
         "thin_area_ratio": round(thin_area / sampled_area, 4) if thick["samples"] else None,
         "samples": thick["samples"],
     }
+    if thick.get("skipped"):
+        walls["skipped"] = thick["skipped"]
+        warnings.append(f"wall thickness not checked: the mesh has {thick['facets']:,} facets, more than the "
+                        f"ray budget covers ({MAX_RAY_FACET_TESTS // MIN_THICKNESS_SAMPLES:,}).")
     if thick["min_mm"] is not None and thick["min_mm"] < min_wall_mm:
         warnings.append(
             f"a wall or feature is {thick['min_mm']:g} mm thick near {tuple(thick['at'])}, under the "

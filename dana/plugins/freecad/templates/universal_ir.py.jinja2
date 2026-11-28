@@ -428,10 +428,21 @@ doc.recompute()
 _src_obj_{{ step.index }} = resolve_object(doc, {{ step.source_object|pyrepr }})
 if _src_obj_{{ step.index }} is None:
     raise RuntimeError("Object not found: " + {{ step.source_object|pyrepr }})
+{# A circular pattern goes round the source's own position unless an
+   explicit center is given (Phase 18); the centre used is printed so the
+   result can echo it as pattern_center. #}
+_pivot_{{ step.index }} = App.Vector(_src_obj_{{ step.index }}.Placement.Base)
+{% if step.center %}
+_pivot_{{ step.index }} = App.Vector({{ step.center[0]|pyrepr }}, {{ step.center[1]|pyrepr }}, {% if step.center|length > 2 %}{{ step.center[2]|pyrepr }}{% else %}_pivot_{{ step.index }}.z{% endif %})
+{% endif %}
+_shift_{{ step.index }} = _pivot_{{ step.index }} - _src_obj_{{ step.index }}.Placement.Base
+{% if marker %}
+print("{{ marker }}_PATTERN_CENTER " + str([_pivot_{{ step.index }}.x, _pivot_{{ step.index }}.y, _pivot_{{ step.index }}.z]))
+{% endif %}
 _copies_{{ step.index }} = []
 for _dx_{{ step.index }}, _dy_{{ step.index }}, _dz_{{ step.index }}, _rot_{{ step.index }} in {{ step.offsets|pyrepr }}:
     _c_{{ step.index }} = doc.copyObject(_src_obj_{{ step.index }}, False)
-    _base_{{ step.index }} = _src_obj_{{ step.index }}.Placement.Base + App.Vector(_dx_{{ step.index }}, _dy_{{ step.index }}, _dz_{{ step.index }})
+    _base_{{ step.index }} = _src_obj_{{ step.index }}.Placement.Base + _shift_{{ step.index }} + App.Vector(_dx_{{ step.index }}, _dy_{{ step.index }}, _dz_{{ step.index }})
     _c_{{ step.index }}.Placement = App.Placement(
         _base_{{ step.index }},
         App.Rotation(App.Vector(0, 0, 1), _rot_{{ step.index }}).multiply(_src_obj_{{ step.index }}.Placement.Rotation),

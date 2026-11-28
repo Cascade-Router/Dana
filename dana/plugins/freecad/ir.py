@@ -916,20 +916,44 @@ def _pattern_from_args(
     spacing_y: float = 0.0,
     count: int = 1,
     radius: float = 0.0,
+    center: Any = None,
     var: str = "obj",
     index: int = 1,
 ) -> dict[str, Any]:
     pt = (pattern_type or "").strip().lower()
     if pt not in _PATTERN_TYPES:
         raise ValueError(f"unknown pattern_type {pattern_type!r} — must be linear, grid, or circular")
+    centre = pattern_center_arg(center)
+    if centre is not None and pt != "circular":
+        raise ValueError("center applies only to pattern_type='circular'")
     offsets = _pattern_offsets(
         pt, count_x=count_x, count_y=count_y, spacing_x=spacing_x, spacing_y=spacing_y, count=count, radius=radius
     )
     return {
         "kind": "pattern", "var": var, "name": name,
-        "source_object": source_object, "offsets": offsets,
+        "source_object": source_object, "offsets": offsets, "center": centre,
         "index": index, "tool_id": "batch_pattern_array",
     }
+
+
+def pattern_center_arg(center: Any) -> list[float] | None:
+    """A circular pattern's explicit centre: ``[x, y]`` (z kept from the
+    source) or ``[x, y, z]``; a JSON string of either is accepted. None
+    when omitted. Phase 18: the live flange seeded its bolt hole on the
+    bolt circle; an explicit centre says what the circle goes round."""
+    if center is None or center == "" or center == []:
+        return None
+    if isinstance(center, str):
+        try:
+            center = json.loads(center)
+        except ValueError as exc:
+            raise ValueError(f"center must be [x, y] or [x, y, z], got {center!r}") from exc
+    if not isinstance(center, (list, tuple)) or len(center) not in (2, 3):
+        raise ValueError(f"center must be [x, y] or [x, y, z], got {center!r}")
+    try:
+        return [float(v) for v in center]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"center must be numbers, got {center!r}") from exc
 
 
 def _pattern_from_record(rec: Any, index: int) -> dict[str, Any]:
@@ -944,6 +968,7 @@ def _pattern_from_record(rec: Any, index: int) -> dict[str, Any]:
         spacing_y=float(rec.arguments.get("spacing_y") or 0.0),
         count=int(rec.arguments.get("count", 1)),
         radius=float(rec.arguments.get("radius") or 0.0),
+        center=rec.arguments.get("center"),
         var=safe_var_name(name, index),
         index=index,
     )

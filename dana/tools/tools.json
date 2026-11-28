@@ -1537,7 +1537,14 @@
           "name": "radius",
           "type": "number",
           "required": false,
-          "description_en": "'circular' only: radius of a circle centred on the source object's own position, so put the source at the circle's centre, not on it."
+          "description_en": "'circular' only: circle radius, round center (default: the source object's own position)."
+        },
+        {
+          "name": "center",
+          "type": "array",
+          "items_type": "number",
+          "required": false,
+          "description_en": "'circular' only: [x, y] or [x, y, z] the circle goes round, e.g. a flange's axis [0, 0]; the result echoes pattern_center."
         },
         {
           "name": "name",

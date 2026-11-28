@@ -608,6 +608,7 @@ class RealFreeCADEngine(BaseCADEngine):
         count: int = 1,
         radius: float = 0.0,
         name: str = "Pattern",
+        center: Any = None,
     ) -> dict[str, Any]:
         from dana.plugins.freecad import engine
 
@@ -623,6 +624,7 @@ class RealFreeCADEngine(BaseCADEngine):
                 count=count,
                 radius=radius,
                 name=name,
+                center=center,
             )
         )
 

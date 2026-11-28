@@ -680,6 +680,11 @@ def _fresh_mock_name(base: str) -> str:
     return f"{base}{index:03d}"
 
 
+# A face feature's centre must be at least this far inside the face (mm);
+# the FreeCAD template (_face_profile_step) uses the same 0.01.
+FACE_EDGE_TOL = 0.01
+
+
 def _mock_export_dfm(paths: Sequence[Path], meshes: Sequence[Any], slice_file: Path | None) -> dict[str, Any]:
     """The DFM gate on a mock export (Phase 17). The mock has no B-rep, so
     each source mesh stands in for its solid: valid and closed when
@@ -2787,14 +2792,18 @@ class MockFreeCADEngine(BaseCADEngine):
         centres = [(c[0], c[1]) for c in listed_centres] if listed_centres else [(float(u), float(v))]
         half_u = abs(float(np.dot(u_axis, hi - lo))) / 2.0
         half_v = abs(float(np.dot(v_axis, hi - lo))) / 2.0
-        off_face = [(cu, cv) for cu, cv in centres if abs(cu) > half_u + 1e-6 or abs(cv) > half_v + 1e-6]
+        # The FreeCAD template's rule (Phase 17/18): a centre on the edge or
+        # corner (within FACE_EDGE_TOL) is refused like one beyond it.
+        off_face = [(cu, cv) for cu, cv in centres
+                    if abs(cu) >= half_u - FACE_EDGE_TOL or abs(cv) >= half_v - FACE_EDGE_TOL]
         if off_face:
             cu, cv = off_face[0]
+            where = "off" if abs(cu) > half_u + 1e-6 or abs(cv) > half_v + 1e-6 else "on the edge of"
             return {"ok": False, "error": (
-                f"create_feature_on_face: centre (u, v) = ({cu:g}, {cv:g}) is off the {face_key} face of "
-                f"'{object_name}'. u and v are mm from the face's centre, which is at "
-                f"({', '.join(f'{c:g}' for c in face_origin)}): u must be in [{-half_u:g}, {half_u:g}], "
-                f"v in [{-half_v:g}, {half_v:g}]."
+                f"create_feature_on_face: centre (u, v) = ({cu:g}, {cv:g}) is {where} the {face_key} face of "
+                f"'{object_name}' ({2 * half_u:g} x {2 * half_v:g} mm). (u, v) are measured from the face CENTRE, "
+                f"not a corner: (0, 0) is the middle of the face, and an interior centre needs u in "
+                f"({-half_u:g}, {half_u:g}) and v in ({-half_v:g}, {half_v:g})."
             )}
         centre_points = [face_origin + u_axis * cu + v_axis * cv for cu, cv in centres]
 
@@ -2892,10 +2901,13 @@ class MockFreeCADEngine(BaseCADEngine):
         count: int = 1,
         radius: float = 0.0,
         name: str = "Pattern",
+        center: Any = None,
     ) -> dict[str, Any]:
         import math
 
         import trimesh
+
+        from dana.plugins.freecad.ir import pattern_center_arg
 
         # source_object (real engine's by-name fix — see
         # dana.plugins.freecad.ir's "pattern" kind): the mesh comes from
@@ -2931,6 +2943,14 @@ class MockFreeCADEngine(BaseCADEngine):
         # circle back round (0, 0) here while FreeCAD went round the seed
         # (found in Phase 17 with tests/plugins/freecad/test_pattern_centre.py).
         pivot = [float(v) for v in (_mock_placement_registry().get(source_object) or [0.0, 0.0, 0.0])[:3]]
+        try:
+            centre = pattern_center_arg(center)
+        except ValueError as exc:
+            return {"ok": False, "error": f"batch_pattern_array: {exc}"}
+        if centre is not None and pt != "circular":
+            return {"ok": False, "error": "batch_pattern_array: center applies only to pattern_type='circular'"}
+        target = [centre[0], centre[1], centre[2] if len(centre) > 2 else pivot[2]] if centre else list(pivot)
+        shift = [t - p for t, p in zip(target, pivot, strict=True)]
         copies = []
         for dx, dy, dz, rot in offsets:
             copy = base_mesh.copy()
@@ -2938,7 +2958,7 @@ class MockFreeCADEngine(BaseCADEngine):
                 copy.apply_transform(
                     trimesh.transformations.rotation_matrix(math.radians(rot), [0, 0, 1], point=pivot)
                 )
-            copy.apply_translation([dx, dy, dz])
+            copy.apply_translation([dx + shift[0], dy + shift[1], dz + shift[2]])
             copies.append(copy)
         combined = trimesh.util.concatenate(copies) if len(copies) > 1 else copies[0]
 
@@ -2950,6 +2970,7 @@ class MockFreeCADEngine(BaseCADEngine):
             "type": "Part::Compound",
             "bounding_box": _bbox(combined),
             "dimensions": {"pattern_type": pt, "copy_count": len(offsets)},
+            **({"pattern_center": [round(v, 6) for v in target]} if pt == "circular" else {}),
             "path": str(out_path),
             "gui_shown": False,
             "driver": "mock",

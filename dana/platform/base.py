@@ -741,6 +741,7 @@ class BaseCADEngine(ABC):
         count: int = 1,
         radius: float = 0.0,
         name: str = "Pattern",
+        center: Any = None,
     ) -> dict[str, Any]:
         """Copy a previously-created object into a linear, grid, or
         circular arrangement (``pattern_type``), combined into a single

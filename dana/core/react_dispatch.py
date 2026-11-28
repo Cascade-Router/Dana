@@ -5694,6 +5694,7 @@ def _tool_batch_pattern_array(args: dict[str, Any], engine: Any, _cp: Any) -> di
         count=int(args.get("count", 1)),
         radius=float(args.get("radius", 0.0)),
         name=str(args.get("name") or f"{source_name}Pattern"),
+        center=args.get("center"),
     )
 
 

@@ -76,8 +76,15 @@ TOOL_TOKEN_CEILINGS = {"planning": 1521, "executing": 1850, "validating": 1850, 
 # DANA_UNATTENDED: nobody answers approval prompts in an eval, so always-
 # prompt tools (model-written scripts, printer jobs) are not offered and are
 # refused at dispatch (react_dispatch.is_unattended, Phase 15).
+# The measured tool surface is pinned (Phase 18): the cloud tool-calling path
+# with full first-sentence descriptions, the one live runs use and the larger
+# of the two. It used to follow the developer's .env: with DANA_CLOUD_PRIMARY
+# set, planning measured 1,521 tokens; a clean checkout (CI, a git worktree)
+# fell back to "ollama", whose schemas are stripped of descriptions, and
+# measured 968, so the ceilings were never exercised off the dev box.
 _ENV = {"DANA_HEADLESS": "true", "DANA_OS_DRY_RUN": "1", "DANA_CONTEXT_DISTILL": "0", "DANA_AUTO_APPROVE": "0",
-        "DANA_UNATTENDED": "true"}
+        "DANA_UNATTENDED": "true",
+        "DANA_CLOUD_PRIMARY": "true", "DANA_CLOUD_PROVIDER": "openrouter", "DANA_MINIFY_TOOL_SCHEMAS": "false"}
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 

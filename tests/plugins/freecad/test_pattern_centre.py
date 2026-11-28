@@ -26,8 +26,9 @@ from dana.tools.schema_minify import minify_tool_schemas
 
 def test_the_radius_description_that_reaches_the_model_names_the_centre() -> None:
     schema = minify_tool_schemas(list(rd._llm_tools_schema_cached(frozenset({"batch_pattern_array"}))))[0]
-    radius = schema["function"]["parameters"]["properties"]["radius"]["description"]
-    assert "centred on the source object" in radius and "not on it" in radius
+    props = schema["function"]["parameters"]["properties"]
+    assert "default: the source object's own position" in props["radius"]["description"]
+    assert "the circle goes round" in props["center"]["description"] and props["center"]["type"] == "array"
 
 
 @pytest.fixture(autouse=True)
@@ -76,3 +77,43 @@ def test_a_flange_bolt_circle_goes_round_the_seed(
     assert x_max - x_min == pytest.approx(68, abs=0.05)
     assert y_max - y_min == pytest.approx(2 * (30 * math.sin(math.radians(60)) + 4), abs=0.05)
     assert (y_min + y_max) / 2 == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["mock", "freecad"])
+@pytest.mark.parametrize(("center", "expected"), [(None, [30.0, 0.0, 0.0]), ([0, 0], [0.0, 0.0, 0.0]),
+                                                  ("[0, 0, 0]", [0.0, 0.0, 0.0])],
+                         ids=["default", "explicit-xy", "json-string"])
+def test_an_explicit_center_and_the_echoed_pattern_center(
+    kind: str, center: Any, expected: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 18: the flange's seed sits on the bolt circle at (30, 0); center
+    [0, 0] puts the circle round the axis, and the result says which centre
+    was used either way."""
+    cad, log = _cad(kind, monkeypatch), CadCallLog()
+
+    def run(tool: str, args: dict[str, Any]) -> Any:
+        result = rd.dispatch_tool_call(ToolCall(tool, args), cad, None, call_log=log)
+        assert result.ok, result.message
+        return result
+
+    run("create_freecad_cylinder", {"name": "Seed", "radius": 4, "height": 10, "placement_x": 30})
+    args = {"source_object": "Seed", "pattern_type": "circular", "count": 6, "radius": 30, "name": "Bolts"}
+    if center is not None:
+        args["center"] = center
+    pattern = run("batch_pattern_array", args)
+    assert pattern.payload["pattern_center"] == pytest.approx(expected, abs=1e-6)
+    x_min, _y0, _z0, x_max, _y1, _z1 = pattern.payload["bounding_box"]
+    assert (x_min + x_max) / 2 == pytest.approx(expected[0], abs=1e-6)
+
+
+def test_center_is_refused_for_a_linear_pattern_and_kept_for_rebuilds() -> None:
+    from dana.plugins.freecad import ir
+    from dana.plugins.freecad.call_log import CadCallRecord
+
+    with pytest.raises(ValueError, match="only to pattern_type='circular'"):
+        ir._pattern_from_args(name="P", source_object="S", pattern_type="linear", count_x=3, center=[0, 0])
+    with pytest.raises(ValueError, match=r"\[x, y\] or \[x, y, z\]"):
+        ir.pattern_center_arg([1])
+    rec = CadCallRecord("batch_pattern_array", {"source_object": "S", "pattern_type": "circular", "count": 4,
+                                                "radius": 10, "center": [5, 5]}, True, {"name": "P"})
+    assert ir._pattern_from_record(rec, 3)["center"] == [5.0, 5.0]

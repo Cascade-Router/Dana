@@ -136,6 +136,8 @@ _VOLUME_MARKER = f"{_OK_MARKER}_VOLUME"
 
 _VOLUME_RE = re.compile(re.escape(_VOLUME_MARKER) + r" ([0-9eE+\-.]+)")
 
+_PATTERN_CENTER_RE = re.compile(re.escape(f"{_OK_MARKER}_PATTERN_CENTER") + r" (\[.*?\])")
+
 _SOLIDS_MARKER = f"{_OK_MARKER}_SOLIDS"
 
 _SOLIDS_RE = re.compile(re.escape(_SOLIDS_MARKER) + r" ([0-9]+)")
@@ -4502,6 +4504,7 @@ def batch_pattern_array(
     count: int = 1,
     radius: float = 0.0,
     name: str = "Pattern",
+    center: Any = None,
 ) -> str:
     """Copy an object already in the shared ``Session_Active.FCStd``
     document into a linear, grid, or circular arrangement, combined into a
@@ -4581,18 +4584,25 @@ def batch_pattern_array(
             spacing_y=float(sy or 0.0),
             count=count,
             radius=float(radius),
+            center=center,
         )
     except ValueError as exc:
         return _error(f"batch_pattern_array: {exc}")
     if not result["ok"]:
         return _error(f"batch_pattern_array failed: {result['error']}")
     dims["copy_count"] = len(steps[-1]["offsets"])
+    extra: dict[str, Any] = {}
+    if pt == "circular":
+        m = _PATTERN_CENTER_RE.search(result.get("stdout") or "")
+        if m:
+            extra["pattern_center"] = [round(float(v), 6) for v in json.loads(m.group(1))]
     return _ok(
         name=result.get("resolved_name") or name,
         type="Part::Compound",
         bounding_box=result.get("bounding_box"),
         geometry=result.get("geometry"),
         dimensions=dims,
+        **extra,
         path=str(session_path),
         gui_shown=_auto_show(session_path),
     )

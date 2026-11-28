@@ -231,3 +231,48 @@ def test_an_installed_slicer_dry_runs_the_export(tmp_path: Path, monkeypatch: py
         assert report["summary"].endswith("sliced (12 min, 3.21 g)")
     monkeypatch.setenv("DANA_DFM_SLICER", "0")
     assert dfm.dfm_report(stl)["slicer_check"] == "not_run"
+
+
+# --- bounded work (Phase 18) -----------------------------------------------------
+
+
+def test_the_ray_count_shrinks_with_the_mesh_and_stops_at_the_budget() -> None:
+    assert dfm.thickness_samples(500) == 500  # every facet
+    assert dfm.thickness_samples(5_000) == dfm.MAX_THICKNESS_SAMPLES
+    assert dfm.thickness_samples(80_000) == dfm.MAX_RAY_FACET_TESTS // 80_000
+    assert dfm.thickness_samples(80_000) * 80_000 <= dfm.MAX_RAY_FACET_TESTS
+    assert dfm.thickness_samples(dfm.MAX_RAY_FACET_TESTS // dfm.MIN_THICKNESS_SAMPLES + 1) == 0
+
+
+def test_a_dense_mesh_is_bounded_in_time_and_a_denser_one_skipped() -> None:
+    import time
+
+    dense = trimesh.creation.icosphere(subdivisions=6, radius=20)  # 81,920 facets
+    started = time.perf_counter()
+    report = dfm.dfm_report(dense, slicer=False)
+    assert time.perf_counter() - started < 15  # about 2 s here; 2,000 rays would take ~16 s
+    assert report["thin_walls"]["samples"] <= dfm.MAX_RAY_FACET_TESTS // len(dense.faces)
+    assert report["thin_walls"]["min_mm"] == pytest.approx(40, abs=0.05)  # the diameter
+    denser = trimesh.creation.icosphere(subdivisions=7, radius=20)  # 327,680 facets
+    started = time.perf_counter()
+    skipped = dfm.dfm_report(denser, slicer=False)
+    assert time.perf_counter() - started < 15
+    assert skipped["thin_walls"]["skipped"] == "skipped_dense_mesh" and skipped["status"] == "warn"
+    assert any("327,680 facets" in w for w in skipped["warnings"])
+
+
+@pytest.mark.skipif(engine.detect_freecadcmd() is None, reason="real FreeCADCmd not found")
+def test_a_filleted_freecad_part_exports_with_a_bounded_dfm_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    s = _Session("freecad", monkeypatch)
+    s.box("Block", (60, 40, 20))
+    s.run("create_freecad_cylinder", {"name": "Bore", "radius": 8, "height": 20, "placement_x": 30, "placement_y": 20})
+    s.run("perform_freecad_boolean", {"operation": "cut", "base_object": "Block", "tool_object": "Bore",
+                                      "name": "Bored"})
+    s.run("perform_freecad_edge_operation", {"operation": "fillet", "target_object": "Bored", "value": 3})
+    started = time.perf_counter()
+    report = s.export(["Fillet"])
+    assert time.perf_counter() - started < 60  # FreeCADCmd start-up included
+    assert report["status"] in ("pass", "warn"), report
+    assert report["min_wall_mm"] is not None and report["min_wall_mm"] > 1.2
