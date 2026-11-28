@@ -15,7 +15,7 @@ scripts/make_sketch_fixtures.py; ground truth in ``expected.json``):
 4. **Check** the exported STL's extents and volume against the expected
    part, and record the DFM gate's verdict.
 
-    python scripts/sketch_eval.py [--live] [--engine mock|freecad] [--json out.json]
+    python scripts/sketch_eval.py [--live [--local-only] [--vision-model NAME]] [--engine mock|freecad] [--json out.json]
 
 Offline (the default) is free and deterministic; ``--live`` needs a vision
 model and never runs in CI. If no vision model answers, the read is
@@ -99,8 +99,10 @@ def evaluate(name: str, expected: dict[str, Any], cad: Any, *, live: bool) -> di
         shutil.copyfile(FIXTURES / f"{name}.png", sandbox / f"{name}.png")
         read = analyze_reference_design([f"{name}.png"])
         graph = read.get("sketch") if isinstance(read.get("sketch"), dict) else None
-        row["read"] = "vlm" if graph else "skipped_no_vlm"
-        row["read_error"] = None if graph else str(read.get("error") or read.get("reason") or "no graph")[:300]
+        error = None if graph else str(read.get("error") or read.get("reason") or "no graph")
+        # A graph the schema refused is a real (failed) read; only no answer at all is a skip.
+        row["read"] = "vlm" if graph else ("vlm_graph_rejected" if "rejected" in (error or "") else "skipped_no_vlm")
+        row["read_error"] = error[:300] if error else None
         if graph is None:
             row["score"] = score_graph(None, expected["graph"])
             return row
@@ -188,6 +190,9 @@ def run(*, live: bool, engine: str) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--live", action="store_true", help="read each sketch with the configured vision model")
+    parser.add_argument("--local-only", action="store_true",
+                        help="with --live: read with the local Ollama vision model only, never a cloud provider ($0)")
+    parser.add_argument("--vision-model", help="with --live: the local Ollama vision model, e.g. qwen2.5vl:latest")
     parser.add_argument("--engine", choices=("mock", "freecad"), default="mock")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
@@ -195,9 +200,16 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     logging.disable(logging.WARNING)
     if args.live:
-        from dana.core.model_provider import ensure_dotenv_loaded
+        from dana.core import model_provider
+        from dana.plugins.vision import image_analysis
 
-        ensure_dotenv_loaded()
+        model_provider.ensure_dotenv_loaded()
+        # .env loads with override=True, so these are pinned in code, after it:
+        # --local-only can never reach a paid cloud vision model.
+        if args.local_only:
+            image_analysis._candidate_providers = lambda: ["ollama"]
+        if args.vision_model:
+            model_provider.local_vision_model_name = lambda: args.vision_model
     rows = run(live=args.live, engine=args.engine)
     print(render(rows))
     if args.json:
