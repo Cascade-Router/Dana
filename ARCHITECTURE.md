@@ -206,8 +206,13 @@ API keys and suspended HITL turns are never written to disk.
   requests serialize on `llm_lock`; Ollama models unload (`keep_alive: 0`)
   when the last socket closes. OCR, TTS and tool retrieval stay on CPU; no
   persistent GPU daemons; torch is not in the base `requirements.txt`.
-- **Token budget.** No full-history replay; the tool budget above; one tool
-  per LLM step; the planning/executing gates.
+- **Token budget.** No full-history replay: each call sends the system
+  prompt, the request, the last three exchanges verbatim, one ledger line
+  per older exchange and the live CAD state, at most 5,500 tokens in all
+  (`dana.core.context_manager.compact_history_to_ledger`); the tool budget
+  above; one tool per LLM step; the planning/executing gates. Every Ollama
+  call sends `num_ctx`, and a session never moves to the cloud when
+  `allow_cloud: false`.
 - **Process isolation.** One FreeCADCmd subprocess per call;
   `DANA_HEADLESS=true` by default; the trimesh mock keeps CI and the Space
   working (mock booleans need `manifold3d`).

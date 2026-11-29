@@ -51,7 +51,7 @@ Which model serves a turn is a pure function of configuration and turn state (`r
 
 ### 2.4 Resource constraints
 
-`ollama_num_ctx()` is capped at 8,192 (a larger KV cache ran out of VRAM on the reference GPU); local requests serialize on one lock; local models unload when the last connection closes; OCR, speech and tool retrieval run on CPU. Without FreeCAD (the hosted demo, Linux CI), a trimesh + manifold3d mock engine provides the same tool results from meshes, placed with FreeCAD's conventions.
+`ollama_num_ctx()` is capped at 8,192 (a larger KV cache ran out of VRAM on the reference GPU) and sent with every Ollama call; each call's whole prompt is held to 5,500 tokens by a deterministic ledger compaction (§5.3, RC2); local requests serialize on one lock; local models unload when the last connection closes; OCR, speech and tool retrieval run on CPU. Without FreeCAD (the hosted demo, Linux CI), a trimesh + manifold3d mock engine provides the same tool results from meshes, placed with FreeCAD's conventions.
 
 ---
 
@@ -210,8 +210,8 @@ The first model run also found a harness bug: FreeCAD's mesher prints progress w
 | `nemotron-3.5-lightning:free` | smoke ×3 | 2/9 (T1 0/3, T2 0/3, T3 2/3) | 5/12 | 20.4 | 1,850 | 178 s | loose solids, then the 30-step cap (5 of 7 failures) |
 | `nemotron-3-ultra-550b-a55b:free` | smoke ×2 | **6/6** | 8/8 | 13.4 | 1,844 | 155 s | none |
 | `nemotron-3-ultra-550b-a55b:free` | all 12, once | **9/12** (T1 3/4, T2 3/4, T3 3/4) | 16/19 | 13.3 | 1,849 | 220 s | see below |
-| `qwen2.5-coder:14b` (local, RC1) | smoke ×1 | 0/3 | 0/4 | 20.0 | 1,849 | 416 s | `cancel_active_task` loops (breaker), loose solids, 30-step cap |
-| `qwen2.5-coder:7b` (local, RC1) | smoke ×1 | 0/3 | 0 | 9.5 | 1,849 | 631 s | loose cylinders; two calls stalled for 600 s |
+| `qwen2.5-coder:14b` (local, RC2, air-gapped) | smoke ×1 | 0/3 | 0/4 | 27.5 | 1,843 | 658 s | wrong tool arguments (`mark_task_completed` without features, malformed parameter ids), duplicated boolean operands |
+| `qwen2.5-coder:7b` (local, RC2, air-gapped) | smoke ×1 | 0/3 | 0/4 | 11.8 | 1,849 | 67 s | an irrelevant tool called 72 times, raw-text plans refused |
 
 No call went over 2,000 tool tokens (604 calls). One transient provider error was retried; no call was lost to the network. The same Dānā code and kernel score 2/9 or 6/6 on the same three cases depending on the model, so on those cases most of the remaining failure rate belongs to the weak model.
 
@@ -310,7 +310,7 @@ Of the 13 failures, 9 are the model's (the L-bracket's legs laid flat in both ru
 
 All 12 sliced, and PrusaSlicer reported no stability issues on any of them. The gate's two overhang warnings, 5.7 % on the clamp's channel roof and 3.8 % under the plate's bottom fillets, did not trouble the slicer, so the 2 % threshold looks conservative; it is kept until printed parts say otherwise. Times and grams use PrusaSlicer's default print settings.
 
-*The local lane.* The first air-gapped run: Ollama on an 8 GB RTX 2080 SUPER, real FreeCAD, the 3-case smoke set, `--num-ctx 8192`:
+*The local lane.* Ollama on an 8 GB RTX 2080 SUPER, real FreeCAD, the 3-case smoke set, `--num-ctx 8192`. **Correction (RC2): these runs were not air-gapped**; most of their calls were answered by OpenRouter (see RC2 below), so this table does not measure the local models:
 
 | Same 3 smoke cases, real FreeCAD, $0 | Cloud free: `nemotron-3-ultra-550b-a55b:free` (Phase 18, `bec43d5`) | Local: `qwen2.5-coder:14b` (`da98925`) | Local: `qwen2.5-coder:7b` (`da98925`, run with an unrelated script edit in the tree) |
 |---|---|---|---|
@@ -320,21 +320,42 @@ All 12 sliced, and PrusaSlicer reported no stability issues on any of them. The 
 | Prompt tokens per call, median / max (Ollama's count) | n/a | 7,379 / 11,847 | 6,927 / 11,047 |
 | Latency per call, median / max | n/a | 7.6 s / 105 s | 4.7 s / 600 s |
 | Wall-clock | 331 s | 1,247 s | 1,894 s |
-| Network | cloud | none (air-gapped) | none (air-gapped) |
+| Network | cloud | 52 of 80 calls went to OpenRouter (found in RC2) | 19 of 38 calls went to OpenRouter (found in RC2) |
 | Main failure | none | `cancel_active_task` loops (breaker), loose solids, 30-step cap | loose cylinders, stalled calls |
 
-Both local models failed every case. The tool budget held, but Ollama counted prompts of a median 7.4k and a maximum 11.8k tokens against an 8,192-token window: the system prompt, state block and history, not the tools, outgrow the window the design targets. The 14b (about 9 GB) also partly runs on the CPU here. The local lane needs a whole-prompt budget before its models' tool use can be judged.
+Both local models failed every case. RC1 read the 11.8k prompt counts as the local window overflowing; RC2 found they were OpenRouter's counts for uncompacted calls the Context Handoff had moved to the cloud.
 
 *Sketch reading, live and local.* `sketch_eval.py --live --local-only` pins the read to Ollama, so it costs $0 by construction. `qwen2.5vl` answered all three sketches, and the schema refused each graph (numbers in `base`, invented target names, "t = 10" as a callout): 0/3, and nothing unchecked reached CAD.
 
 *A print pack.* `reports/print_pack/` (gitignored) holds STL and STEP for four reference parts replayed on real FreeCAD: the mounting plate, the hole-spacing plate after its turn-2 edit with real fillets, the enclosure with its 1 mm lip, and the cable clamp. Each is watertight and sliced, and a caliper checklist lists its nominal dimensions with blank Measured and Delta columns.
 
+**RC2: a whole-prompt budget, and the first truly air-gapped local run.**
+
+*A correction to RC1.* RC1's "air-gapped" local runs were not air-gapped. Once a long session's estimated history reached 85 % of `num_ctx`, the Context Handoff latched it onto the cloud tool provider without checking `allow_cloud: false`: 52 of the 14b's 80 calls and 19 of the 7b's 38 were answered by OpenRouter's free `nemotron-3-super-120b`, at $0 but off the machine. The 11.8k-token prompts were those cloud calls, which were not compacted. Ollama itself enforces `num_ctx`: a 16k-token probe at 8,192 is silently truncated to 4,098 tokens, and an 80-exchange tool session to 8,172. Routed local calls also used the OpenAI-compatible `/v1`, which carries no `num_ctx`, so Ollama loaded its own default (the desktop app's 32k, more KV cache than an 8 GB card holds). Both are fixed: no handoff when routing forbids cloud, and every Ollama call uses the native endpoint with `options.num_ctx`.
+
+*A whole-prompt budget.* One deterministic compaction now serves local and cloud. The system prompt and the request stay verbatim, as do the last three exchanges; every older exchange becomes one ledger line (tool, scalar arguments, outcome; an error keeps its reason); a runaway reply (one 7b call produced 4,096 tokens) is trimmed; and the live CAD state block (solids, bounding boxes, every editable parameter with its current value) rides in every call. A simulated 20-step session that would send over 9,000 tokens sends at most 5,500 with tool schemas at their 1,850 ceiling.
+
+*The cancel trap was a deadlock.* `create_plan` counted cancelled tasks as unfinished, so once a model had cancelled its way out, it refused "an active plan" while `cancel_active_task` answered "nothing is active"; the refusal itself pointed small models at cancelling, and RC1's 14b sent the same reason ("the current plan needs to be canceled to create a new one") three times running. Cancelled tasks now close a plan, the refusal names the task to continue, and a repeated reason is refused; a different reason still cancels.
+
+*RC1 → RC2 on real FreeCAD* (`7272a79` + `e22b46c`):
+
+| Smoke set, real FreeCAD, $0 | Pass rate RC1 → RC2 | Prompt tokens per call, median / max | Calls per turn | Max call latency / stalls ≥ 300 s | Wall-clock | Calls answered off the machine |
+|---|---|---|---|---|---|---|
+| Local `qwen2.5-coder:7b` | 0/3 → **0/3** | 6,927 / 11,047 → **3,703 / 4,661** | 9.5 → 11.8 | 600 s, 2 → **59 s, 0** | 1,894 s → **202 s** | 19 of 38 → **0 of 47** |
+| Local `qwen2.5-coder:14b` | 0/3 → **0/3** | 7,379 / 11,847 → **3,966 / 5,209** | 20.0 → 27.5 | 105 s, 0 → 84 s, 0 | 1,247 s → 1,974 s | 52 of 80 → **0 of 110** |
+| Local sketches, `qwen2.5vl` | 0/3 → **0/3 built** (graphs accepted 0/3 → 1/3) | n/a | n/a | n/a | n/a | none |
+| Cloud `nemotron-3-ultra-550b-a55b:free` | 3/3 → **3/3** | 5,003 / 8,366 → **4,060 / 6,073** | 12.0 → 12.0 | 24 s → 16 s, 0 | 331 s → 336 s | all (cloud) |
+
+Context is no longer what stops the local models: every call stayed under 5,300 tokens and on the machine, and the 7b's stalls are gone. They still pass none of the three cases, now for their own tool use (an irrelevant tool called 72 times, task completions without feature names, malformed parameter ids), while the cloud model passes all three on the same code with 19 % smaller median prompts. The compaction did not cost the cloud lane accuracy.
+
+*Sketch reading.* `t = N` thickness callouts now parse (accepted only for thickness, wall and floor fields). The prompt carries one compact valid graph of a part no fixture is, and the repair pass names each failing path, the value it got and what is allowed. `qwen2.5vl` now produces one acceptable graph of three; for that plate the resolver asked for the hole spacing the model had not read instead of guessing it. The other two still targeted `spacing` on features whose allowed fields the hint had listed. Every invalid graph is still refused before CAD.
+
 ---
 
 ## 6. Limitations
 
-- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` and `:7b` scored 0/3 on the smoke set in RC1, with prompts overflowing their 8k window, and one 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
-- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a starter live benchmark (three sketches, `scripts/sketch_eval.py --live`) has so far met only a small local VLM, which scored 0/3 (every graph refused by the schema).
+- The offline suite uses a scripted model: it measures Dānā's loop, gates and geometry, not a model's planning ability. The live benchmark (§5.3) measures that. On real FreeCAD it has two free models so far: three smoke cases at 2–3 repeats, and the full 12 cases on the stronger model: once each in Phases 15 and 16 (9/12, 7/12) and twice in Phase 17 (11/24, with 5 of 12 cases flipping between runs, so a single run cannot rank code versions). The local `qwen2.5-coder:14b` and `:7b` score 0/3 on the smoke set fully air-gapped (RC2) with every prompt within budget, failing on tool use; RC1's local numbers were mostly cloud calls. One 12-case run swings by a case or more. With `--engine freecad`, fillets and chamfers are checked as B-rep faces. The mock still leaves them sharp, so a mock run checks them only by lineage.
+- Sketch to CAD is deterministic from the Sketch Constraint Graph on, but the graph is still the VLM's reading of the sketch: a misread callout, or one attached to the wrong target, is possible. It covers five base kinds and four hole patterns, and every test uses a scripted VLM reply; a starter live benchmark (three sketches, `scripts/sketch_eval.py --live`) has so far met only a small local VLM: 0/3 built, one graph of three accepted in RC2.
 - The mock engine approximates B-Rep topology with mesh regions; its STEP is a faceted B-rep (planar triangles, no analytic surfaces), fine for viewing and interchange but not a substitute for FreeCAD's exact geometry in production.
 - Printability and the DFM gate are geometric heuristics, not a slicer simulation: the wall (1.2 mm) and overhang (2 %) thresholds pass 9 of the 12 known-good reference parts and warn on 3 for real reasons, and a real PrusaSlicer 2.9.7 slices all 12 with no stability issues, so the overhang threshold looks conservative. Neither threshold is calibrated against prints yet (a print pack with a caliper checklist is ready), and printer dispatch has only met stand-ins.
 - A task's declared tools are never dropped to meet the budget. When a task declares several of the heaviest tools, their schemas are compacted instead (descriptions cut to the first clause, then to placement conventions only; names, types, enums and required flags kept), which fits even the five heaviest into 2,000 tokens; a model sees less prose about those tools on such turns.
