@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -95,13 +96,27 @@ def _offered(tools: Any) -> set[str]:
     return {(t.get("function") or {}).get("name") or t.get("name") for t in tools or [] if isinstance(t, dict)}
 
 
+_LEDGER_STEP = re.compile(r"^\[step \d+\] ([A-Za-z_][\w]*)\(")
+_LEDGER_FOLDED = re.compile(r"^\[steps 1-\d+\] (\d+) earlier step")
+
+
 def _issued(messages: list[dict[str, Any]]) -> list[str]:
-    return [
-        call["function"]["name"]
-        for m in messages
-        if m.get("role") == "assistant"
-        for call in m.get("tool_calls") or []
-    ]
+    """Tool calls this turn has made, oldest first. Since RC2 the exchanges
+    older than the last few arrive as ledger lines (dana.core.context_
+    manager.compact_history_to_ledger), read here like a model would."""
+    from dana.core.context_manager import LEDGER_HEADER
+
+    issued: list[str] = []
+    for m in messages:
+        content = str(m.get("content") or "")
+        if m.get("role") == "system" and content.startswith(LEDGER_HEADER):
+            for line in content.splitlines()[1:]:
+                folded = _LEDGER_FOLDED.match(line)
+                step = _LEDGER_STEP.match(line)
+                issued += ["?"] * int(folded.group(1)) if folded else [step.group(1)] if step else []
+        elif m.get("role") == "assistant":
+            issued += [call["function"]["name"] for call in m.get("tool_calls") or []]
+    return issued
 
 
 class ScriptedProvider:

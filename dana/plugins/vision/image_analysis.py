@@ -444,7 +444,7 @@ def _read_sketch_graph(
     try:
         return SketchGraph.model_validate(data), attempts, ""
     except ValidationError as exc:
-        return None, attempts, f"the sketch graph was rejected twice:\n{_schema_errors(exc)}"
+        return None, attempts, f"the sketch graph was rejected twice:\n{_schema_errors(exc, data)}"
 
 
 def resolution_summary(resolution: Resolution) -> dict[str, Any]:

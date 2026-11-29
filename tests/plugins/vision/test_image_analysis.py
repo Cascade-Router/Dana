@@ -608,6 +608,7 @@ def test_repair_feedback_names_the_path_the_value_and_what_is_allowed(
     assert "allowed targets: base.diameter, base.thickness, base.bore_diameter, bolts.diameter" in repair
     assert "bolts.bolt_circle_diameter" in repair
     assert "t = 10" not in repair.split("rejected by the schema")[1]  # no longer an error
+    assert "allowed targets: base.diameter" in result["error"]  # the final error is as specific as the repair
 
 
 def test_a_graph_the_repair_fixes_is_accepted_and_resolved(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
