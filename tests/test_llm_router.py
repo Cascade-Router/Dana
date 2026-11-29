@@ -334,7 +334,13 @@ def paid_first_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[di
             raise RuntimeError("cloud HTTP 429: rate limited (simulated)")
         return _canned_ok()
 
+    def fake_native(messages, *, base_url, model, num_ctx, **kw):
+        # RC2: a routed Ollama entry goes to the native /api/chat with num_ctx.
+        calls.append({"base_url": base_url, "model": model, "num_ctx": num_ctx})
+        return _canned_ok()
+
     monkeypatch.setattr(model_provider_module, "complete_openai_with_tools", fake_complete)
+    monkeypatch.setattr(model_provider_module, "complete_ollama_native_with_tools", fake_native)
     return calls
 
 
@@ -375,6 +381,20 @@ def test_free_only_falls_back_to_local_instead_of_the_paid_entry(
     result = ModelProvider().complete_with_tool_calls([{"role": "user", "content": "hi"}], tools=[])
     assert [c["model"] for c in paid_first_fleet] == ["fail-me:free", "qwen"]
     assert result["provider"] == "router:local"
+    # RC2: the routed local call carries num_ctx (RC1's went to /v1 without it).
+    assert paid_first_fleet[1]["num_ctx"] == 8192
+
+
+def test_a_routed_ollama_entry_uses_the_native_endpoint_with_the_configured_num_ctx(
+    monkeypatch: pytest.MonkeyPatch, paid_first_fleet: list[dict]
+) -> None:
+    monkeypatch.setenv("DANA_CLOUD_PROVIDER", "openrouter")
+    monkeypatch.setenv("DANA_FREE_ONLY", "true")
+    monkeypatch.setenv("DANA_OPENROUTER_MODEL", "fail-me:free")
+    monkeypatch.setenv("DANA_OLLAMA_NUM_CTX", "6144")
+    ModelProvider().complete_with_tool_calls([{"role": "user", "content": "hi"}], tools=[])
+    local = [c for c in paid_first_fleet if c["model"] == "qwen"]
+    assert local == [{"base_url": local[0]["base_url"], "model": "qwen", "num_ctx": 6144}]
 
 
 def test_configured_provider_without_a_key_falls_through_to_the_fleet(

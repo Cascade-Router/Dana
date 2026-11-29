@@ -8,27 +8,17 @@ model's context window. ``prune_message_history`` strips the PIXEL DATA out
 of older image attachments while leaving the surrounding conversation
 (including the text the user attached them with) untouched.
 
-``prune_tool_output_history`` addresses the same problem for a different
-payload: a multi-step ReAct chain's own ``tool`` role messages (``dana.core.
-react_dispatch.build_tool_result_message``'s ``{"role": "tool", "content":
-json.dumps(payload)}``). A tool like ``search_codebase``/``execute_code_task``
-can return several thousand characters of matches/diff/traceback — by Turn 4
-of a chain, the model is re-reading every one of those in full on every
-subsequent call, which is exactly what blows up a cloud provider's
-Tokens-Per-Minute budget (Groq 429s) well before the model's actual context
-window fills up.
-
-``compress_tool_output_history`` is a local-model-only alternative to
-``prune_tool_output_history`` (see its own docstring) — used instead of, not
-alongside, the character-slice version, when
-``dana.core.model_provider.tool_calling_provider() == "ollama"`` — a 7B-class
-local model pays real VRAM/context cost per token that a cloud provider's
-ample headroom does not. It compresses a stale ``tool`` result's JSON
-structure directly (dropping large/low-signal fields, keeping every
-file/object-name, numeric-parameter, and outcome field verbatim) rather than
-slicing raw characters, and never touches an UNRESOLVED error's payload at
-all, however old, since the system prompt's own "stop after the same error
-repeats" instruction depends on the model still seeing it.
+``compact_history_to_ledger`` addresses the same problem for a different
+payload: a multi-step ReAct chain's own ``(assistant, tool)`` exchanges.
+Re-sending every one of them on every call grew RC1's long sessions to
+11.8k prompt tokens. It keeps the most recent exchanges verbatim and turns
+each older one into a one-line ledger entry (tool, scalar arguments,
+outcome), fitting the whole prompt into a fixed token budget for local and
+cloud models alike (RC2). ``compress_tool_result_payload`` is its
+JSON-structure-aware shrinker for a verbatim result when even that is too
+long; an unresolved error is never compressed, since the system prompt's
+own "stop after the same error repeats" instruction depends on the model
+still seeing it.
 
 This module only ever touches the payload handed to ``ModelProvider`` for
 one LLM call — never the actual ``messages`` list a session's ReAct loop is
@@ -112,25 +102,6 @@ def prune_message_history(messages: list[dict[str, Any]], keep_recent_images: in
     return pruned
 
 
-# Recent tool executions the model is very likely still actively reasoning
-# about (e.g. "did that last search actually find the right file?") stay
-# fully intact — only messages OLDER than this many tool-result messages are
-# ever eligible for truncation. Raised from 1 back to 3 to keep enough
-# recent tool-chain context intact for multi-step CAD sequences (e.g.
-# create/boolean/export, each needing to see the previous step's actual
-# result). NOTE: this directly trades against the Groq TPM 429 issue that
-# a prior change fixed by LOWERING this from 2 to 1 in the first place — if
-# Groq is the primary/cascade upstream and 429s reappear, that's this knob,
-# and the fix is to lower it again (or lean harder on
-# _DEFAULT_TOOL_OUTPUT_TRUNCATE_THRESHOLD/head_chars/tail_chars below rather
-# than keep_recent) rather than re-adding a second pruning mechanism.
-_DEFAULT_KEEP_RECENT_TOOL_RESULTS = 3
-# Below this, a tool result is already cheap enough that truncating it would
-# just add noise (the "[Pruned...]" wrapper itself costs characters) for no
-# real token savings.
-_DEFAULT_TOOL_OUTPUT_TRUNCATE_THRESHOLD = 500
-_DEFAULT_TOOL_OUTPUT_HEAD_CHARS = 200
-_DEFAULT_TOOL_OUTPUT_TAIL_CHARS = 200
 # The tail is kept alongside the head (not just "first N chars...") because
 # a tool's own error/verdict is disproportionately likely to be at the END
 # of its output (dana.plugins.coder_plugin.engine's own tail-biased error
@@ -140,75 +111,6 @@ _DEFAULT_TOOL_OUTPUT_TAIL_CHARS = 200
 _PRUNED_TOOL_OUTPUT_PREFIX = "[Pruned to save context] "
 
 
-def prune_tool_output_history(
-    messages: list[dict[str, Any]],
-    *,
-    keep_recent: int = _DEFAULT_KEEP_RECENT_TOOL_RESULTS,
-    truncate_threshold: int = _DEFAULT_TOOL_OUTPUT_TRUNCATE_THRESHOLD,
-    head_chars: int = _DEFAULT_TOOL_OUTPUT_HEAD_CHARS,
-    tail_chars: int = _DEFAULT_TOOL_OUTPUT_TAIL_CHARS,
-) -> list[dict[str, Any]]:
-    """Returns a NEW ``messages`` list where every ``role: "tool"`` message
-    older than the most recent ``keep_recent`` tool results has its string
-    ``content`` truncated to ``head_chars`` + an ellipsis + ``tail_chars``,
-    prefixed with ``_PRUNED_TOOL_OUTPUT_PREFIX`` — but ONLY when that
-    content is longer than ``truncate_threshold`` to begin with.
-
-    "Recent" is counted by position among ``tool``-role messages in THIS
-    history, most-recent-last (the natural chronological order ``messages``
-    is already built in) — since this ReAct loop dispatches exactly one tool
-    call per LLM turn (see ``dana.core.react_dispatch.next_react_turn``),
-    the last ``keep_recent`` tool messages are exactly the last
-    ``keep_recent`` tool-execution turns.
-
-    Every OTHER message (the ``assistant`` message announcing the tool call,
-    ``system``/``user`` turns, and any tool message that's either recent
-    enough or already short) is passed through by the same reference,
-    completely untouched — this NEVER removes, reorders, or adds a message,
-    only ever rewrites a ``content`` STRING in place on a shallow-copied
-    dict. A ``tool_calls``-bearing assistant message is always immediately
-    followed by its own matching ``tool`` result message no matter what this
-    function does to that result's content — the strict
-    call-then-result pairing OpenAI/Groq's API requires is untouched by
-    construction, since message COUNT and ORDER are never modified.
-
-    A tool message whose ``content`` isn't a plain string (already
-    malformed/never produced by ``build_tool_result_message``) is left
-    alone rather than guessed at.
-    """
-    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-    stale_count = max(0, len(tool_indices) - max(0, keep_recent))
-    if stale_count == 0:
-        return list(messages)
-    stale_indices = set(tool_indices[:stale_count])
-
-    pruned: list[dict[str, Any]] = []
-    for i, message in enumerate(messages):
-        if i not in stale_indices:
-            pruned.append(message)
-            continue
-        content = message.get("content")
-        if not isinstance(content, str) or len(content) <= truncate_threshold:
-            pruned.append(message)
-            continue
-        truncated = f"{_PRUNED_TOOL_OUTPUT_PREFIX}{content[:head_chars]}...{content[-tail_chars:]}"
-        pruned.append({**message, "content": truncated})
-    return pruned
-
-
-# A local model pays real VRAM/context cost per token, unlike a cloud
-# provider with ample headroom — this raises the bar from
-# ``prune_tool_output_history``'s blind head/tail character slice to a
-# JSON-STRUCTURE-AWARE compression: a stale ``tool`` result gets its large,
-# low-signal fields (a 28-entry unlocked_tools list, a verbose description,
-# base64 mesh data, ...) dropped entirely, while every field that names a
-# file/object, gives a numeric geometric parameter, or reports an unresolved
-# failure survives byte-for-byte. Only reachable via
-# ``compress_tool_output_history`` below, gated in
-# ``dana.core.react_dispatch._call_llm_once`` by
-# ``dana.core.model_provider.tool_calling_provider() == "ollama"`` — every
-# other provider keeps the existing, cheaper ``prune_tool_output_history``
-# behavior unchanged.
 _ALWAYS_PRESERVE_KEYS = frozenset(
     {
         # Identity / location — what the model needs to refer back to a
@@ -321,137 +223,185 @@ def compress_tool_result_payload(content: str, *, max_chars: int, head_chars: in
     return f"{_PRUNED_TOOL_OUTPUT_PREFIX}{content[:head_chars]}...{content[-tail_chars:]}"
 
 
-def compress_tool_output_history(
+
+
+# --- RC2: rolling ledger compaction under a total-prompt budget ----------
+#
+# RC1's long sessions re-sent every earlier (assistant, tool) exchange: a
+# cloud call reached 11.8k prompt tokens, and the local path dropped old
+# exchanges outright, so the model lost what it had already tried. Here the
+# most recent exchanges stay verbatim and each older one becomes one ledger
+# line (tool, scalar arguments, outcome), so the model keeps the whole
+# trajectory at a fixed cost. The CAD state itself is not in the history:
+# the caller appends the live state block, which this never touches.
+
+DEFAULT_KEEP_RECENT_EXCHANGES = 3
+LEDGER_HEADER = "Earlier steps this turn (oldest first; results summarized, the live CAD state below is current):"
+_LEDGER_ARGS_CHARS = 110
+_LEDGER_RESULT_CHARS = 150
+_LEDGER_MAX_LINES = 24
+
+
+def _scalar_args(arguments: Any) -> str:
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except (json.JSONDecodeError, ValueError):
+            return arguments[:_LEDGER_ARGS_CHARS]
+    if not isinstance(arguments, dict):
+        return ""
+    parts = []
+    for key, value in arguments.items():
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            text = str(value)
+            parts.append(f"{key}={text[:30]}")
+        elif isinstance(value, list) and all(isinstance(v, (int, float)) for v in value) and len(value) <= 4:
+            parts.append(f"{key}={value}")
+        else:
+            parts.append(f"{key}=…")
+    text = ", ".join(parts)
+    return text if len(text) <= _LEDGER_ARGS_CHARS else text[: _LEDGER_ARGS_CHARS - 1] + "…"
+
+
+def _outcome(content: Any) -> str:
+    text = content if isinstance(content, str) else json.dumps(content, default=str)
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        failed = payload.get("ok") is False or str(payload.get("status", "")).lower() == "error"
+        if failed:
+            reason = payload.get("error") or payload.get("reason") or payload.get("message") or ""
+            out = f"ERROR: {reason}"
+        else:
+            name = payload.get("name") or payload.get("object") or payload.get("result_name")
+            note = payload.get("message") or ""
+            out = "ok" + (f": {name}" if name else "") + (f" ({note})" if note and not name else "")
+    else:
+        out = (text or "").strip().replace("\n", " ")
+    out = " ".join(str(out).split())
+    return out if len(out) <= _LEDGER_RESULT_CHARS else out[: _LEDGER_RESULT_CHARS - 1] + "…"
+
+
+def ledger_line(step: int, assistant: dict[str, Any], tool: dict[str, Any]) -> str:
+    """One deterministic line for one earlier exchange, e.g.
+    ``[step 2] create_freecad_box(name=Plate, length=80) -> ok: Plate``."""
+    calls = assistant.get("tool_calls") or []
+    call = calls[0] if calls else {}
+    fn = call.get("function") or {}
+    name = fn.get("name") or call.get("name") or "?"
+    return f"[step {step}] {name}({_scalar_args(fn.get('arguments', call.get('arguments')))}) -> {_outcome(tool.get('content'))}"
+
+
+def _exchanges(tail: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """(assistant index, tool index) pairs in ``tail``: an assistant message
+    with tool calls immediately followed by its tool result (the loop's
+    one-call-per-turn invariant; see compact_trajectory_to_recent_pairs)."""
+    return [(i - 1, i) for i, m in enumerate(tail)
+            if m.get("role") == "tool" and i > 0 and tail[i - 1].get("role") == "assistant"]
+
+
+def compact_history_to_ledger(
     messages: list[dict[str, Any]],
     *,
-    keep_recent: int = 4,
-    truncate_threshold: int = _DEFAULT_TOOL_OUTPUT_TRUNCATE_THRESHOLD,
-    head_chars: int = _DEFAULT_TOOL_OUTPUT_HEAD_CHARS,
-    tail_chars: int = _DEFAULT_TOOL_OUTPUT_TAIL_CHARS,
+    count_tokens: Any,
+    budget_tokens: int,
+    keep_recent: int = DEFAULT_KEEP_RECENT_EXCHANGES,
+    reserved_tokens: int = 0,
 ) -> list[dict[str, Any]]:
-    """Local-model variant of ``prune_tool_output_history``: same "only the
-    ``tool``-role messages older than the most recent ``keep_recent`` ever
-    change, message count/order is NEVER touched" contract, but a stale
-    result gets JSON-structure-aware compression (``compress_tool_result_payload``)
-    instead of a blind character slice — and an UNRESOLVED error (``"ok":
-    false`` / ``"status": "error"``) is never compressed at all, no matter
-    how old, since the model's own "stop after the same error repeats"
-    instruction (see ``dana.core.react_dispatch._FREECAD_SYSTEM_PROMPT``'s
-    "Engineering Rules" #4 / ``_CORE_SYSTEM_PROMPT``'s "Turn-Taking") depends
-    on actually still seeing it.
-
-    ``system``/``user``/``assistant`` messages are never inspected or
-    altered — only a stale ``tool`` message's own ``content`` string is ever
-    rewritten, so every system instruction the prompt carries is preserved
-    by construction, not by this function's own logic.
-    """
-    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-    stale_count = max(0, len(tool_indices) - max(0, keep_recent))
-    if stale_count == 0:
-        return list(messages)
-    stale_indices = set(tool_indices[:stale_count])
-
-    pruned: list[dict[str, Any]] = []
-    for i, message in enumerate(messages):
-        if i not in stale_indices:
-            pruned.append(message)
-            continue
-        content = message.get("content")
-        if not isinstance(content, str) or len(content) <= truncate_threshold:
-            pruned.append(message)
-            continue
-        try:
-            payload = json.loads(content)
-        except (json.JSONDecodeError, ValueError):
-            payload = None
-        if _is_unresolved_error(payload):
-            pruned.append(message)  # unresolved failure — always kept verbatim
-            continue
-        compressed = compress_tool_result_payload(
-            content, max_chars=truncate_threshold, head_chars=head_chars, tail_chars=tail_chars
-        )
-        pruned.append({**message, "content": compressed} if compressed != content else message)
-    return pruned
-
-
-# Trajectory Compaction (Markov State), local-model path only — a step
-# beyond compress_tool_output_history's own "compress old tool results but
-# never remove a message" contract. Confirmed live (dana_runtime.log): a
-# multi-step CAD build's own trajectory (assistant tool-call announcements
-# — never touched by any pruning above, only tool RESULTS are — plus the
-# tool schema's own fixed per-turn cost) grew linearly and tripped the
-# Two-Layer Context Management cloud handoff at turn 11, well before any
-# single tool result was large enough for compress_tool_output_history's
-# own byte-level compression to matter. The local model does not need turn
-# 1-8's verbatim reasoning to decide turn 11's next step; it needs to know
-# what exists RIGHT NOW (dana.core.react_dispatch's own _object_registry
-# overlay, injected alongside this at the same call site, is the
-# compensating substitute for what this removes).
-_DEFAULT_KEEP_RECENT_PAIRS = 2
-
-
-def compact_trajectory_to_recent_pairs(
-    messages: list[dict[str, Any]], *, keep_recent_pairs: int = _DEFAULT_KEEP_RECENT_PAIRS
-) -> list[dict[str, Any]]:
-    """Returns a NEW ``messages`` list with every ``(assistant, tool)`` pair
-    OLDER than the most recent ``keep_recent_pairs`` DROPPED ENTIRELY — not
-    truncated, not compressed, removed — so token cost stays flat (``O(1)``
-    in ``keep_recent_pairs``) across a 30-iteration ReAct chain instead of
-    growing with it. Unlike every pruning function above, this DOES change
-    message count.
-
-    Safe to drop by strict adjacency, never splitting a pair or touching
-    the wrong message: this ReAct loop dispatches exactly one tool call per
-    LLM turn (see ``dana.core.react_dispatch.build_assistant_tool_call_message``
-    — always exactly one ``tool_calls`` entry), and every assistant message
-    that carries one is ALWAYS immediately followed, in this exact list,
-    by its own matching ``tool``-role result (``build_tool_result_message``)
-    — no pruning step above this one ever reorders or removes a message, so
-    that adjacency is a real invariant, not an assumption. Locating a
-    ``tool``-role message therefore locates its pair partner too: the
-    message at ``index - 1``.
-
-    Keeps, unconditionally: a leading ``system`` message (index 0, if
-    present) and the FIRST ``user`` message after it — the same two anchors
-    ``dana.api.server._first_user_text`` already treats as this turn's
-    "original ask." Everything between the last kept anchor and the start
-    of the kept trailing window (INCLUDING any standalone ``system``
-    message interleaved there — e.g. an "unacknowledged failure" nudge
-    ``dana.api.server._run_react_loop`` appends mid-chain) is dropped along
-    with whichever pair it was annotating; a recent one that lands inside
-    the kept window is left in place untouched.
-
-    A no-op (returns ``messages`` as a new list, unchanged content) once
-    there aren't more than ``keep_recent_pairs`` tool results yet — nothing
-    old enough to drop.
-    """
+    """A NEW message list for one LLM call: the leading system prompt and
+    the turn's user request verbatim, one ledger message summarizing every
+    exchange older than the last ``keep_recent``, then the recent exchanges
+    (and anything after them) verbatim. When the result plus
+    ``reserved_tokens`` (tool schemas, the state overlay) is still over
+    ``budget_tokens``, the verbatim window shrinks to 2, then 1 exchange,
+    then older tool payloads in it are compressed, then the oldest ledger
+    lines collapse into a count. The newest exchange is never altered, and
+    nothing before the first exchange (system prompt, user request) ever
+    is. Deterministic: the same history always yields the same prompt."""
     if not messages:
         return list(messages)
     anchor_end = 1 if messages[0].get("role") == "system" else 0
-    user_idx = next(
-        (i for i in range(anchor_end, len(messages)) if messages[i].get("role") == "user"), None
-    )
+    user_idx = next((i for i in range(anchor_end, len(messages)) if messages[i].get("role") == "user"), None)
     if user_idx is not None:
         anchor_end = user_idx + 1
+    head, tail = messages[:anchor_end], messages[anchor_end:]
+    pairs = _exchanges(tail)
 
-    tail = messages[anchor_end:]
-    tool_positions = [i for i, m in enumerate(tail) if m.get("role") == "tool"]
-    if len(tool_positions) <= max(0, keep_recent_pairs):
-        return list(messages)
+    def build(keep: int, compress_window: bool, max_lines: int, prose_chars: int = 1200) -> list[dict[str, Any]]:
+        keep = max(1, keep)
+        if len(pairs) <= keep:
+            window = list(tail)
+            lines: list[str] = []
+        else:
+            start = pairs[-keep][0]
+            window = list(tail[start:])
+            lines = [ledger_line(n, tail[a], tail[t]) for n, (a, t) in enumerate(pairs[:-keep], start=1)]
+        if compress_window:
+            last_tool = max((i for i, m in enumerate(window) if m.get("role") == "tool"), default=-1)
+            window = [
+                {**m, "content": compress_tool_result_payload(m["content"], max_chars=400, head_chars=160,
+                                                              tail_chars=160)}
+                if m.get("role") == "tool" and i != last_tool and isinstance(m.get("content"), str)
+                and not _is_unresolved_error(_json_or_none(m["content"])) else m
+                for i, m in enumerate(window)
+            ]
+        # The model's own prose is not CAD state: RC2's first local run
+        # carried a 4,096-token runaway reply (finish_reason "length") into
+        # every later prompt. Its tool calls are kept; long text is cut.
+        window = [_trim_prose(m, prose_chars) if m.get("role") == "assistant" and i < len(window) - 1 else m
+                  for i, m in enumerate(window)]
+        if len(lines) > max_lines:
+            dropped = len(lines) - max_lines
+            lines = [f"[steps 1-{dropped}] {dropped} earlier step(s), summarized away"] + lines[dropped:]
+        ledger = [{"role": "system", "content": LEDGER_HEADER + "\n" + "\n".join(lines)}] if lines else []
+        return [*head, *ledger, *window]
 
-    cutoff_tool_pos = tool_positions[-keep_recent_pairs] if keep_recent_pairs > 0 else len(tail)
-    # The assistant message that requested this tool call is always the
-    # immediately preceding entry in `tail` -- see this function's own
-    # docstring on why that adjacency is a real invariant here, not a guess.
-    keep_from = max(0, cutoff_tool_pos - 1)
-    return messages[:anchor_end] + tail[keep_from:]
+    def total(candidate: list[dict[str, Any]]) -> int:
+        return reserved_tokens + sum(count_tokens(_message_text(m)) for m in candidate)
+
+    attempts = [(keep_recent, False, _LEDGER_MAX_LINES)]
+    attempts += [(k, False, _LEDGER_MAX_LINES) for k in (2, 1) if k < keep_recent]
+    attempts += [(1, True, _LEDGER_MAX_LINES), (1, True, 12), (1, True, 6, 300)]
+    candidate = build(*attempts[0])
+    for attempt in attempts[1:]:
+        if total(candidate) <= budget_tokens:
+            break
+        candidate = build(*attempt)
+    return candidate
+
+
+def _trim_prose(message: dict[str, Any], limit: int) -> dict[str, Any]:
+    content = message.get("content")
+    if not isinstance(content, str) or len(content) <= limit:
+        return message
+    return {**message, "content": f"{content[:limit]}… [{len(content) - limit} more characters of this reply omitted]"}
+
+
+def _json_or_none(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        content = " ".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content)
+    text = str(content or "")
+    if message.get("tool_calls"):
+        text += json.dumps(message["tool_calls"], default=str)
+    return text
 
 
 __all__ = (
+    "DEFAULT_KEEP_RECENT_EXCHANGES",
+    "LEDGER_HEADER",
     "OMITTED_IMAGE_PLACEHOLDER",
+    "compact_history_to_ledger",
+    "ledger_line",
     "prune_message_history",
-    "prune_tool_output_history",
-    "compress_tool_output_history",
     "compress_tool_result_payload",
-    "compact_trajectory_to_recent_pairs",
 )

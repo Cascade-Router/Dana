@@ -1223,7 +1223,25 @@ class ModelProvider:
                 errors.append(f"{entry.id} ({entry.provider}): no API key configured")
                 continue
             try:
-                with llm_lock if entry.provider == "ollama" else contextlib.nullcontext():
+                if entry.provider == "ollama":
+                    # RC2: native /api/chat with num_ctx, like the direct
+                    # path. RC1's routed local calls went to /v1, which has
+                    # no num_ctx, so Ollama loaded the runner at its own
+                    # default (the desktop app's 32k): a KV cache an 8 GB
+                    # card cannot hold, and nothing truncated the prompt.
+                    with llm_lock:
+                        raw = complete_ollama_native_with_tools(
+                            messages,
+                            base_url=base,
+                            model=model,
+                            tools=tools,
+                            num_predict=num_predict,
+                            num_ctx=ollama_num_ctx(),
+                            num_gpu=ollama_num_gpu(),
+                            temperature=temperature,
+                            on_delta=on_delta,
+                        )
+                else:
                     raw = complete_openai_with_tools(
                         messages,
                         api_key=key,

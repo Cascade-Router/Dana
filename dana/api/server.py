@@ -90,7 +90,9 @@ from dana.core.model_provider import (  # noqa: E402
 )
 from dana.plugins.planning.task_board import create_plan as _tb_create_plan  # noqa: E402
 from dana.plugins.planning.task_board import get_active_plan as _tb_get_active_plan  # noqa: E402
+from dana.core.routing_config import cloud_allowed  # noqa: E402
 from dana.core.react_dispatch import (  # noqa: E402
+    set_live_cad_state,
     TOOL_HANDLERS,
     ToolResult,
     build_assistant_tool_call_message,
@@ -2594,6 +2596,26 @@ def _asks_for_sketch_answers(last_failure: tuple[str, str, int], content: str) -
     return tool_id == SKETCH_BUILD_TOOL_ID and "answer(s)" in message and "?" in content
 
 
+def _maybe_hand_off_to_cloud(session: dict[str, Any], messages: list[dict[str, Any]]) -> None:
+    """The Context Handoff (see _run_react_loop): latch a local session onto
+    the cloud tool provider once its history nears num_ctx. Never when
+    routing forbids cloud (RC2)."""
+    if session.get("active_provider") is not None or tool_calling_provider() != "ollama" or not cloud_allowed():
+        return
+    estimated_tokens = estimate_message_tokens(messages, tool_schema_tokens=_TOOL_SCHEMA_TOKEN_BUDGET)
+    ctx_budget = ollama_num_ctx()
+    if estimated_tokens >= int(ctx_budget * 0.85):
+        handoff_provider = resolve_cloud_tool_provider()
+        session["active_provider"] = handoff_provider
+        telemetry.log_provider_handoff(
+            reason="ollama_context_budget",
+            estimated_tokens=estimated_tokens,
+            num_ctx=ctx_budget,
+            session_id=session.get("session_id"),
+            new_provider=handoff_provider,
+        )
+
+
 async def _run_react_loop(
     websocket: WebSocket,
     session: dict[str, Any],
@@ -2664,24 +2686,19 @@ async def _run_react_loop(
     # Bug fix: this call previously omitted the tools payload entirely,
     # silently undercounting the real prompt by up to this many tokens and
     # delaying the cloud handoff past when it was actually needed.
-    if session.get("active_provider") is None and tool_calling_provider() == "ollama":
-        estimated_tokens = estimate_message_tokens(messages, tool_schema_tokens=_TOOL_SCHEMA_TOKEN_BUDGET)
-        ctx_budget = ollama_num_ctx()
-        if estimated_tokens >= int(ctx_budget * 0.85):
-            handoff_provider = resolve_cloud_tool_provider()
-            session["active_provider"] = handoff_provider
-            telemetry.log_provider_handoff(
-                reason="ollama_context_budget",
-                estimated_tokens=estimated_tokens,
-                num_ctx=ctx_budget,
-                session_id=session.get("session_id"),
-                new_provider=handoff_provider,
-            )
+    # RC2: never when routing forbids cloud (defaults.allow_cloud: false).
+    # RC1's "air-gapped" local benchmark latched onto OpenRouter here on
+    # every long case, so 52 of 80 calls left the machine. The ledger
+    # compaction keeps a local prompt within budget instead.
+    _maybe_hand_off_to_cloud(session, messages)
 
     node_id = f"parse-{loop_count}"
     await _dag_start(websocket, node_id, "Parse intent", "agent", {"step": loop_count})
     parse_start = time.perf_counter()
     raw_text = _first_user_text(messages)
+    # RC2: the live CAD state rides in every call's state overlay, so the
+    # ledger compaction never hides what this turn has built so far.
+    set_live_cad_state(session["session_id"], _cad_state_block(session))
     streamer = _DeltaStreamer(websocket, node_id)
     session["active_stream"] = streamer
     turn = await next_react_turn(

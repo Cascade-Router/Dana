@@ -32,10 +32,8 @@ from typing import Any, Literal
 from dana.config import LLM_MAX_OUTPUT_TOKENS
 from dana.core import telemetry
 from dana.core.context_manager import (
-    compact_trajectory_to_recent_pairs,
-    compress_tool_output_history,
+    compact_history_to_ledger,
     prune_message_history,
-    prune_tool_output_history,
 )
 from dana.core.model_provider import ModelProvider, tool_calling_provider
 from dana.core.openai_tool_bridge import DeltaCallback, StreamAborted, interrupt_response, reset_stream
@@ -806,17 +804,29 @@ def _tool_create_plan(args: dict[str, Any], _engine: Any, _cp: Any) -> dict[str,
     # over. A plan the MODEL created (auto_seeded=False, the only other
     # value this flag ever takes) is unaffected -- still hard-protected
     # exactly as before.
+    # RC2: only pending/active tasks keep a plan open. A cancelled task is
+    # finished too (task_board.cancel_active_task tells the model to
+    # create_plan once nothing is pending); counting it as unfinished
+    # deadlocked RC1's local runs: create_plan refused "an active plan"
+    # while cancel_active_task answered "no task is currently active".
     if (
         current_tasks
         and not active_plan_snapshot.get("auto_seeded")
-        and any(t.get("status") != "completed" for t in current_tasks)
+        and any(t.get("status") in ("pending", "active") for t in current_tasks)
     ):
+        active = next((t for t in current_tasks if t.get("status") == "active"), None)
+        # RC2: lead with the task to continue. The old text led small local
+        # models to cancel_active_task, which they repeated task after task.
+        lead = (
+            f" Continue task {active.get('id')} ({str(active.get('description') or '')[:120]!r}) with its "
+            "tools; it advances by itself when its geometry succeeds."
+            if active
+            else " Continue its next pending task."
+        )
         raise RuntimeError(
-            "Execution blocked: Cannot overwrite an active plan. You must use geometry tools "
-            "(e.g., create_freecad_sketch, create_freecad_pad) to complete the current active "
-            "task, use cancel_active_task to drop it (cancel_pending_task cannot touch it — it "
-            "only cancels a not-yet-started task), or insert_task(insert_before_task_id=...) if "
-            "it's only missing a prerequisite."
+            "Execution blocked: Cannot overwrite an active plan; do not re-plan." + lead
+            + " Only if that task itself is wrong, cancel_active_task drops it; insert_task"
+            "(insert_before_task_id=...) adds a missing prerequisite."
         )
 
     raw_tasks = args.get("tasks")
@@ -1032,6 +1042,7 @@ def _tool_create_plan(args: dict[str, Any], _engine: Any, _cp: Any) -> dict[str,
         # cancel_active_task calls, same as any other per-plan (not
         # per-session-lifetime) counter here.
         entry["plan_mutation_count"] = 0
+        entry.pop("cancel_reasons", None)
         telemetry.log_plan_created(objective=objective, task_count=len(task_objs))
     return result
 
@@ -1465,10 +1476,26 @@ def _tool_cancel_active_task(args: dict[str, Any], _engine: Any, _cp: Any) -> di
     if budget_error is not None:
         return {"ok": False, "error": budget_error}
 
+    # RC2: RC1's local models sent the same reason ("the current plan needs to
+    # be canceled to create a new one") three times running, cancelling the
+    # whole plan one task at a time. A cancel cancels ONE task; the same
+    # reason again is refused with the task to continue instead.
+    plan_state = _PLAN_STATE_REGISTRY.setdefault(get_session_id(), {})
+    seen = plan_state.setdefault("cancel_reasons", {})
+    key = " ".join(reason.lower().split())
+    if key in seen:
+        active = next((t for t in (_tb_get_active_plan().get("tasks") or []) if t.get("status") == "active"), None)
+        follow = (f" Continue the now-active task {active.get('id')} ({str(active.get('description') or '')[:120]!r}) "
+                  "with its tools." if active else " Use insert_task or create_plan to continue.")
+        return {"ok": False, "error": (
+            f"cancel_active_task cancels one task, not the plan: task {seen[key]} was already cancelled for this "
+            "same reason, and the plan is not replaced by cancelling its tasks." + follow)}
+
     result = _tb_cancel_active_task(reason)
     if not result.get("ok"):
         return result
     _bump_mutation_budget()  # only AFTER task_board confirms the mutation actually happened
+    seen[key] = result.get("cancelled_task_id")
 
     cancelled_task_id = result["cancelled_task_id"]
     promoted_task_id = result.get("plan", {}).get("current_task_id")
@@ -2335,9 +2362,17 @@ def _format_object_registry_overlay(session_id: str | None = None) -> str:
     """
     sid = session_id if session_id is not None else get_session_id()
     names = sorted(_OBJECT_PATH_REGISTRY.get(sid, {}))
-    if not names:
-        return ""
-    return f"Current Document Features: {names}"
+    live = str((_PLAN_STATE_REGISTRY.get(sid) or {}).get("live_cad_state") or "").strip()
+    parts = ([f"Current Document Features: {names}"] if names else []) + ([live] if live else [])
+    return "\n".join(parts)
+
+
+def set_live_cad_state(session_id: str, text: str) -> None:
+    """The server's CAD state block (solids, bounding boxes, editable
+    parameters with current values), refreshed before every LLM call of a
+    turn (RC2). It rides in the state overlay, so compacting earlier tool
+    results into the ledger never hides what the model has built."""
+    _PLAN_STATE_REGISTRY.setdefault(session_id, {})["live_cad_state"] = text or ""
 
 
 # Assembly state, per session: which parts each assembly holds and which of
@@ -7114,6 +7149,10 @@ def _llm_tools_schema(
 # final payload at _TOOL_TOKEN_BUDGET tokens no matter how many domains fed
 # into it.
 _TOOL_TOKEN_BUDGET = 2000
+# RC2: the whole prompt of one LLM call -- system prompt, user request,
+# history (compacted to a ledger), live CAD state and tool schemas -- fits
+# here, well inside an 8,192-token local context with room for the reply.
+_TOTAL_PROMPT_TOKEN_BUDGET = 5500
 # Optional, relevance-ranked tools fill a capped phase only to this mark,
 # not to the budget: filling to the budget put every such turn at 1,990-1,999
 # tokens, so adding any tool or sentence anywhere risked a breach. What a
@@ -8562,13 +8601,20 @@ async def _call_llm_once(
     """
     provider = ModelProvider(api_keys=api_keys)
     deduped_messages = prune_message_history(messages)
-    is_local_ollama_turn = (provider_override or tool_calling_provider()) == "ollama"
-    pruned_messages = (
-        compact_trajectory_to_recent_pairs(compress_tool_output_history(deduped_messages))
-        if is_local_ollama_turn
-        else prune_tool_output_history(deduped_messages)
+    # RC2: one deterministic compaction for local and cloud alike. The last
+    # few exchanges stay verbatim, older ones become ledger lines, and the
+    # live CAD state rides in the overlay, so the whole prompt (tool
+    # schemas included) stays within _TOTAL_PROMPT_TOKEN_BUDGET on a
+    # 30-step chain. RC1 re-sent every exchange on cloud (11.8k tokens) and
+    # dropped old ones outright on local.
+    overlay_tokens = _count_tokens(state_overlay) if state_overlay else 0
+    pruned_messages = compact_history_to_ledger(
+        deduped_messages,
+        count_tokens=_count_tokens,
+        budget_tokens=_TOTAL_PROMPT_TOKEN_BUDGET,
+        reserved_tokens=_TOOL_FILL_TARGET + overlay_tokens,
     )
-    if is_local_ollama_turn and state_overlay:
+    if state_overlay:
         pruned_messages = [*pruned_messages, {"role": "system", "content": state_overlay}]
     # _keyword_suggested_tool_ids folded in alongside the existing "already
     # invoked"/"load_capability-unlocked" sticky sources — a domain the

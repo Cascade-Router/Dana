@@ -294,91 +294,17 @@ def test_next_react_turn_uses_explicit_raw_text_not_latest_message(monkeypatch: 
     assert turn.call.arguments["target_position"] == [4.0, 5.0, 6.0]
 
 
-def test_next_react_turn_prunes_stale_tool_output_before_calling_the_llm(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("provider", ["openrouter", "ollama"])
+def test_next_react_turn_compacts_old_exchanges_into_a_ledger_for_every_provider(
+    provider: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Integration proof for the Groq-429 fix: next_react_turn -> _call_llm_once
-    must actually apply dana.core.context_manager.prune_tool_output_history to
-    the payload it hands the model, not just have the pure function exist.
-    A long-ago tool result gets truncated; message count/order (the strict
-    tool_calls/tool-result pairing OpenAI/Groq require) stays identical.
-
-    Forces the resolved provider to a non-Ollama one — ``_call_llm_once``
-    routes Ollama through ``compress_tool_output_history`` instead (a
-    different keep_recent default and compression strategy; see
-    ``test_next_react_turn_compresses_stale_tool_output_for_ollama`` below)
-    — so this test's cloud-path assertions stay deterministic regardless of
-    the ambient DANA_CLOUD_PRIMARY/.env state."""
-    monkeypatch.setattr(rd, "tool_calling_provider", lambda: "openrouter")
+    """RC2: one deterministic compaction for local and cloud. The system
+    prompt and request stay verbatim, exchanges older than the last 3
+    become one ledger message (an old error keeps its reason there), the
+    recent ones are sent verbatim, and the caller's list is never touched.
+    (RC1 re-sent every exchange on cloud and dropped old ones on local.)"""
+    monkeypatch.setattr(rd, "tool_calling_provider", lambda: provider)
     fake = _mock_llm(monkeypatch, content="done")
-    stale_output = "OLDSTUFF-" * 200  # 1800 chars, well past the truncation threshold
-    fresh_output = "NEWSTUFF-" * 200
-
-    def _tool_cycle(call_id: str, content: str) -> list[dict]:
-        return [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "search_codebase", "arguments": "{}"}}],
-            },
-            {"role": "tool", "tool_call_id": call_id, "content": content},
-        ]
-
-    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
-    messages += _tool_cycle("call_1", stale_output)
-    messages += _tool_cycle("call_2", stale_output)
-    messages += _tool_cycle("call_3", stale_output)
-    messages += _tool_cycle("call_4", fresh_output)
-
-    asyncio.run(rd.next_react_turn(messages))
-
-    sent_messages = fake.calls[0]["messages"]
-    assert len(sent_messages) == len(messages)  # count never changes
-    sent_tool_contents = [m["content"] for m in sent_messages if m["role"] == "tool"]
-    # Default keep_recent=3 -> only call_1 (everything but the 3 most recent
-    # tool results) is stale; call_2/call_3/call_4 stay intact.
-    assert sent_tool_contents[0] != stale_output
-    assert sent_tool_contents[0].startswith("[Pruned to save context]")
-    assert sent_tool_contents[1] == stale_output
-    assert sent_tool_contents[2] == stale_output
-    assert sent_tool_contents[3] == fresh_output  # most recent tool result untouched
-
-    # The caller's own messages list must never be mutated in place.
-    assert messages[3]["content"] == stale_output
-
-
-def test_next_react_turn_compresses_stale_tool_output_for_ollama(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """For the local Ollama provider specifically, _call_llm_once routes
-    through dana.core.context_manager.compress_tool_output_history instead
-    of prune_tool_output_history — JSON-structure-aware compression
-    (keep_recent=4) rather than a blind character slice — AND THEN, on top
-    of that, dana.core.context_manager.compact_trajectory_to_recent_pairs
-    (Trajectory Compaction / Markov State) drops every (assistant, tool)
-    pair older than the last 2 outright, so message COUNT is no longer
-    preserved for the Ollama path the way it still is for
-    prune_tool_output_history's cloud-path sibling — confirmed live
-    (dana_runtime.log): the un-compacted trajectory grew linearly and
-    tripped the Two-Layer Context Management cloud handoff at turn 11. An
-    unresolved error more than 2 pairs back (call_0 here) is no longer
-    protected from THIS layer the way compress_tool_output_history still
-    protects it from ITS OWN compression — it's simply gone, along with
-    every other pair outside the kept window, by design: the local model
-    doesn't need turns 1-3's verbatim history to act on turn 6."""
-    monkeypatch.setattr(rd, "tool_calling_provider", lambda: "ollama")
-    fake = _mock_llm(monkeypatch, content="done")
-
-    def _box_result(name: str) -> str:
-        return json.dumps(
-            {
-                "ok": True,
-                "name": name,
-                "bounding_box": [0.0, 0.0, 0.0, 60.0, 40.0, 20.0],
-                "unlocked_tools": [f"tool_{i}_with_a_fairly_long_descriptive_name" for i in range(28)],
-            }
-        )
-
     error_result = json.dumps({"ok": False, "status": "error", "reason": "length must be positive"})
 
     def _tool_cycle(call_id: str, content: str) -> list[dict]:
@@ -394,21 +320,21 @@ def test_next_react_turn_compresses_stale_tool_output_for_ollama(
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
     messages += _tool_cycle("call_0", error_result)
     for i in range(1, 6):
-        messages += _tool_cycle(f"call_{i}", _box_result(f"Box{i}"))
+        messages += _tool_cycle(f"call_{i}", json.dumps({"ok": True, "name": f"Box{i}"}))
+    before = json.dumps(messages)
 
     asyncio.run(rd.next_react_turn(messages))
 
-    sent_messages = fake.calls[0]["messages"]
-    # system + user anchors, plus only the LAST 2 (assistant, tool) pairs
-    # (call_4, call_5) -- everything else (call_0's error through call_3)
-    # is dropped entirely, not just compressed.
-    assert len(sent_messages) == 6
-    assert [m["role"] for m in sent_messages] == ["system", "user", "assistant", "tool", "assistant", "tool"]
-    sent_tool_contents = [m["content"] for m in sent_messages if m["role"] == "tool"]
-    assert sent_tool_contents == [_box_result("Box4"), _box_result("Box5")]
-    # Never even reached the trim: both survivors are inside
-    # compress_tool_output_history's own keep_recent=4 window too, so they
-    # stay byte-for-byte intact rather than compressed.
+    sent = fake.calls[0]["messages"]
+    assert sent[:2] == messages[:2]
+    ledger = sent[2]["content"]
+    assert ledger.splitlines()[1:] == [
+        "[step 1] create_freecad_box() -> ERROR: length must be positive",
+        "[step 2] create_freecad_box() -> ok: Box1",
+        "[step 3] create_freecad_box() -> ok: Box2",
+    ]
+    assert sent[3:9] == messages[-6:]  # call_3..call_5 verbatim
+    assert json.dumps(messages) == before
 
 
 def test_next_react_turn_unknown_tool_id_yields_final(monkeypatch: pytest.MonkeyPatch) -> None:
