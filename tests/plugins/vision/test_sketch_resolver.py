@@ -355,3 +355,34 @@ def test_one_round_of_questions_covers_the_whole_sketch() -> None:
     result = resolve_sketch(graph)
     assert _issues(result) == [("base.width", "missing"), ("holes.edge_margin", "missing"), ("round.radius", "missing")]
     assert result.steps == []
+
+
+# --- RC2: "t = N" thickness shorthand -------------------------------------------------
+
+
+@pytest.mark.parametrize(("text", "number", "unit"), [
+    ("t = 5", 5.0, None), ("t=10", 10.0, None), ("t = 5 mm", 5.0, "mm"), ("T=2.5mm", 2.5, "mm"), ("THK 3", 3.0, None),
+])
+def test_thickness_shorthand_parses_as_a_thickness(text: str, number: float, unit: str | None) -> None:
+    assert parse_callout(text) == {"count": None, "symbol": "T", "number": number, "unit": unit}
+
+
+@pytest.mark.parametrize("text", ["t5", "tea", "T = ", "t = five", "thickness 5"])
+def test_text_that_only_resembles_a_thickness_is_still_refused(text: str) -> None:
+    assert parse_callout(text) is None
+
+
+def test_a_thickness_callout_sets_the_plate_thickness() -> None:
+    graph = _plate()
+    graph["callouts"][2] = _c("base.thickness", "t = 6 mm")
+    result = resolve_sketch(graph)
+    assert result.ok and result.parameters["base.thickness"] == 6.0
+
+
+def test_a_thickness_callout_on_a_length_is_asked_about_not_used() -> None:
+    graph = _plate()
+    graph["callouts"][0] = _c("base.length", "t = 5")
+    result = resolve_sketch(graph)
+    assert not result.ok
+    assert ("base.length", "violation") in _issues(result)
+    assert "base.length" not in result.parameters

@@ -73,14 +73,15 @@ PATTERN_FIELDS: dict[str, tuple[str, ...]] = {
     "linear": ("spacing",),
 }
 
-# A callout's text: an optional "4x" count, an optional symbol (Ø, R, M),
-# a number (decimal or a simple fraction), an optional unit, an optional
-# THRU. Anything else is not a dimension and is refused.
+# A callout's text: an optional "4x" count, an optional symbol (Ø, R, M,
+# or a thickness: "t = 5", "T=2.5mm", "THK 3"), a number (decimal or a
+# simple fraction), an optional unit, an optional THRU. Anything else is
+# not a dimension and is refused.
 _CALLOUT = re.compile(
     r"""^\s*
     (?:(?P<count>\d+)\s*[x×X]\s*)?
     (?:(?:P\.?C\.?D\.?|B\.?C\.?D\.?|B\.?C\.?)\s*)?
-    (?P<symbol>Ø|⌀|DIA\.?|R|M)?\s*
+    (?P<symbol>Ø|⌀|DIA\.?|THK\.?|T\s*=|R|M)?\s*
     (?P<number>\d+(?:\.\d+)?(?:\s*/\s*\d+)?|\.\d+)
     \s*(?P<unit>mm|cm|in|"|″)?
     (?:\s*(?:x\s*[\d.]+)?\s*(?:THRU|THROUGH)(?:\s*ALL)?)?
@@ -91,7 +92,8 @@ _CALLOUT = re.compile(
 
 def parse_callout(text: str) -> dict[str, object] | None:
     """``"4x Ø8 THRU"`` -> ``{"count": 4, "symbol": "Ø", "number": 8.0,
-    "unit": None}``; ``None`` if the text is not a dimension."""
+    "unit": None}``; ``"t = 5 mm"`` -> symbol ``"T"`` (a thickness, RC2);
+    ``None`` if the text is not a dimension."""
     match = _CALLOUT.match(text or "")
     if not match:
         return None
@@ -104,7 +106,7 @@ def parse_callout(text: str) -> dict[str, object] | None:
     else:
         number = float(raw)
     symbol = (match.group("symbol") or "").upper().rstrip(".")
-    symbol = {"⌀": "Ø", "DIA": "Ø"}.get(symbol, symbol)
+    symbol = "T" if symbol.startswith("T") else {"⌀": "Ø", "DIA": "Ø"}.get(symbol, symbol)
     unit = match.group("unit")
     unit = "in" if unit in ('"', "″") else (unit.lower() if unit else None)
     return {

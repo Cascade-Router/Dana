@@ -55,6 +55,19 @@ def _field_guide() -> str:
     return f"Base fields: {bases}.\nFeature fields: {features}.\nPattern fields: {patterns}."
 
 
+# RC2: one compact, valid graph of a part none of the fixtures is (a
+# slotted plate with a linear hole row), so a small local VLM sees where
+# numbers go without being handed an answer. A test validates it.
+_GRAPH_EXAMPLE = (
+    '{"base": {"kind": "plate", "name": "Bar"}, "features": [{"id": "slot", "kind": "slot", "pattern": "single", '
+    '"face": "top", "centered": true}, {"id": "holes", "kind": "hole", "pattern": "linear", "count": 3, '
+    '"face": "top", "centered": true}], "callouts": [{"target": "base.length", "text": "140", "confidence": "high"}, '
+    '{"target": "base.width", "text": "70", "confidence": "high"}, {"target": "base.thickness", "text": "t = 6", '
+    '"confidence": "high"}, {"target": "slot.length", "text": "30", "confidence": "high"}, {"target": "slot.width", '
+    '"text": "8", "confidence": "high"}, {"target": "holes.diameter", "text": "3x Ø6", "confidence": "high"}, '
+    '{"target": "holes.spacing", "text": "40", "confidence": "medium"}]}'
+)
+
 _SKETCH_GRAPH_PROMPT = (
     "You are reading a mechanical sketch or drawing of ONE part (a single view, or a grid of "
     "orthographic views of the same part on a white background).\n\n"
@@ -68,10 +81,14 @@ _SKETCH_GRAPH_PROMPT = (
     '"pattern": "single|symmetric_4_corner|bolt_circle|linear", "count": int or null, '
     '"face": "top|bottom|front|back|left|right|upright", "centered": bool}],\n'
     '  "callouts": [{"target": "base.<field> or <feature id>.<field>", '
-    '"text": "the dimension exactly as printed, e.g. 60, Ø8, 4x M4, R3, PCD 60", '
+    '"text": "the dimension exactly as printed, e.g. 60, Ø8, 4x M4, R3, PCD 60, t = 5", '
     '"confidence": "high|medium|low"}]\n'
     "}\n"
     "{field_guide}\n"
+    "Example of the shape only (a different part; its numbers are not yours): "
+    + _GRAPH_EXAMPLE + "\n"
+    "Numbers go only in callouts; base holds only kind and name. A callout's target is base.<field> "
+    "or <one of your feature ids>.<field>.\n"
     "Use one callout per printed dimension. Mark anything hard to read as low confidence. Leave "
     "out a dimension the drawing does not show; never invent one.\n"
     "Stop generation immediately after closing the JSON object."
@@ -356,10 +373,54 @@ def _compute_deterministic_bbox(dimensions_by_view: dict[str, list[str]]) -> dic
     return {"x": x, "y": y, "z": z}
 
 
-def _schema_errors(exc: ValidationError) -> str:
-    return "\n".join(
-        f"- {'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()[:8]
-    )
+def _allowed_targets(data: Any) -> list[str]:
+    """Every callout target the graph ``data`` could legally use: its base
+    kind's fields and each of its own features' fields."""
+    if not isinstance(data, dict):
+        return []
+    base = data.get("base") if isinstance(data.get("base"), dict) else {}
+    out: list[str] = []
+    kind = base.get("kind")
+    if kind in BASE_FIELDS:
+        required, optional = BASE_FIELDS[kind]
+        out += [f"base.{f}" for f in (*required, *optional)]
+    for feature in data.get("features") or []:
+        if not isinstance(feature, dict) or not isinstance(feature.get("id"), str):
+            continue
+        fields = (*FEATURE_FIELDS.get(feature.get("kind"), ()), *FEATURE_OPTIONAL_FIELDS.get(feature.get("kind"), ()),
+                  *PATTERN_FIELDS.get(feature.get("pattern") or "single", ()))
+        out += [f"{feature['id']}.{f}" for f in fields]
+    return out
+
+
+def _repair_hint(err: dict[str, Any], data: Any) -> str:
+    """What to do about one schema error, in the terms a small VLM can act
+    on (RC2): where a number belongs, which targets exist, what a name or a
+    callout's text may be. Only advice; the graph is validated again."""
+    loc = tuple(err.get("loc") or ())
+    kind, msg, got = err.get("type"), str(err.get("msg") or ""), err.get("input")
+    if loc[:1] == ("base",) and kind == "extra_forbidden":
+        return (f'base holds only kind and name: move it into a callout {{"target": "base.{loc[-1]}", '
+                f'"text": "{got}"}}')
+    if loc == ("base", "name"):
+        return 'use a short identifier such as "Plate" (a letter, then letters, digits or _; no spaces)'
+    if (loc[-1:] == ("target",) and loc[:1] == ("callouts",)) or "targets" in msg:
+        allowed = _allowed_targets(data)
+        return f"allowed targets: {', '.join(allowed[:24])}" if allowed else "a target is base.<field> or <feature id>.<field>"
+    if loc[-1:] == ("text",) and "not a dimension" in msg:
+        return 'text is only the printed dimension, e.g. "60", "Ø8", "4x M4", "R3", "PCD 60", "t = 5"'
+    return ""
+
+
+def _schema_errors(exc: ValidationError, data: Any = None) -> str:
+    lines = []
+    for err in exc.errors()[:8]:
+        path = ".".join(str(p) for p in err["loc"]) or "graph"
+        got = err.get("input")
+        shown = f" (got {json.dumps(got, ensure_ascii=False)[:60]})" if isinstance(got, (str, int, float)) else ""
+        hint = _repair_hint(err, data)
+        lines.append(f"- {path}: {err['msg']}{shown}" + (f"; {hint}" if hint else ""))
+    return "\n".join(lines)
 
 
 def _read_sketch_graph(
@@ -374,7 +435,7 @@ def _read_sketch_graph(
     try:
         return SketchGraph.model_validate(data), attempts, ""
     except ValidationError as exc:
-        errors = _schema_errors(exc)
+        errors = _schema_errors(exc, data)
     repair = prompt + _REPAIR_SUFFIX.replace("{errors}", errors)
     data, more = _extract_json_pass(provider_client, repair, image_b64, mime_type)
     attempts += more

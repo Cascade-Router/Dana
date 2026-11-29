@@ -566,3 +566,64 @@ def test_other_tools_are_unaffected_by_api_keys_threading(monkeypatch: pytest.Mo
     call = ToolCall(tool_id="system_state", arguments={})
     result = rd.dispatch_tool_call(call, engine=None, control_plane=None, api_keys={"openai": "sk-unused"})
     assert result.ok is True
+
+
+# --- RC2: a worked example and targeted repair feedback for small local VLMs -----------
+
+
+def test_the_prompt_example_is_a_valid_graph_of_a_part_no_fixture_is() -> None:
+    from dana.plugins.vision.sketch_constraints import SketchGraph
+
+    graph = SketchGraph.model_validate(json.loads(image_analysis._GRAPH_EXAMPLE))
+    assert graph.base.kind == "plate" and {f.kind for f in graph.features} == {"slot", "hole"}
+    assert image_analysis._GRAPH_EXAMPLE in image_analysis._SKETCH_GRAPH_PROMPT
+
+
+# RC1's qwen2.5vl failures, reconstructed: numbers in base, a prose name,
+# invented targets, and "t = 10" (now a valid thickness callout).
+_RC1_LIKE = {
+    "base": {"kind": "flange", "name": "flange 80 x 10", "diameter": 80},
+    "features": [{"id": "bolts", "kind": "hole", "pattern": "bolt_circle", "count": 6}],
+    "callouts": [
+        {"target": "base.thickness", "text": "t = 10"},
+        {"target": "bolt holes.diameter", "text": "6x Ø8"},
+        {"target": "pcd.diameter", "text": "PCD 60"},
+    ],
+}
+
+
+def test_repair_feedback_names_the_path_the_value_and_what_is_allowed(
+    _sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[json.dumps(_RC1_LIKE), json.dumps(_RC1_LIKE)])
+
+    result = image_analysis.analyze_reference_design(["front.png"])
+
+    assert result["ok"] is False and "rejected twice" in result["error"]  # still a hard gate
+    repair = _FakeSequentialProvider.instances[0].calls[1]["prompt"]
+    assert ('base.diameter: Extra inputs are not permitted (got 80); base holds only kind and name: move it into a '
+            'callout {"target": "base.diameter", "text": "80"}') in repair
+    assert 'base.name: ' in repair and 'use a short identifier such as "Plate"' in repair
+    assert "allowed targets: base.diameter, base.thickness, base.bore_diameter, bolts.diameter" in repair
+    assert "bolts.bolt_circle_diameter" in repair
+    assert "t = 10" not in repair.split("rejected by the schema")[1]  # no longer an error
+
+
+def test_a_graph_the_repair_fixes_is_accepted_and_resolved(_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = {
+        "base": {"kind": "flange", "name": "Flange"},
+        "features": [{"id": "bolts", "kind": "hole", "pattern": "bolt_circle", "count": 6}],
+        "callouts": [
+            {"target": "base.diameter", "text": "Ø80"}, {"target": "base.thickness", "text": "t = 10"},
+            {"target": "base.bore_diameter", "text": "Ø30"}, {"target": "bolts.diameter", "text": "6x Ø8"},
+            {"target": "bolts.bolt_circle_diameter", "text": "PCD 60"},
+        ],
+    }
+    _write_png(_sandbox, "front.png")
+    _mock_sequential_provider(monkeypatch, responses=[json.dumps(_RC1_LIKE), json.dumps(fixed)])
+
+    result = image_analysis.analyze_reference_design(["front.png"])
+
+    assert result["ok"] is True and result["resolution"]["ok"] is True
+    assert result["resolution"]["parameters"]["base.thickness"] == 10.0

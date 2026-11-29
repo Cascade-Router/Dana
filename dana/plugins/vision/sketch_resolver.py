@@ -73,6 +73,8 @@ _DIAMETER_FIELDS = frozenset(
     {"diameter", "bore_diameter", "flange_diameter", "bolt_circle_diameter", "countersink_diameter", "hole_diameter"}
 )
 _RADIUS_FIELDS = frozenset({"radius"})
+# Where a "t = 5" thickness callout may go (RC2).
+_THICKNESS_FIELDS = frozenset({"thickness", "flange_thickness", "wall", "floor"})
 
 
 @dataclass(frozen=True)
@@ -246,6 +248,12 @@ class _Resolver:
             clearance = ISO_273_CLEARANCE[nominal][_FIT_INDEX[fit]]
             self.res.notes.append(f"{target}: {callout.text} -> {clearance:g} mm clearance hole (ISO 273, {fit} fit).")
             return clearance
+        if symbol == "T":
+            if field_name in _THICKNESS_FIELDS:
+                return number
+            self.ask(target, "violation", f"{target} reads {callout.text!r}, a thickness, but {field_name} is not "
+                     "a thickness. What is it?", (callout.text,))
+            return None
         if field_name in _DIAMETER_FIELDS:
             return number * 2 if symbol == "R" else number
         if field_name in _RADIUS_FIELDS:
