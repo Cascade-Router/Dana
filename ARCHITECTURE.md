@@ -80,6 +80,8 @@ offered), executing up to 1,850, validating up to 1,825, plan done up to
 1,990-1,999. A plan-done turn used to offer the whole
 `freecad_full` domain (10,336 tokens, more than a local model's
 8,192-token context), and executing carried the whole core set (2,586).
+
+Under the `minimal` tool profile (`dana.core.tool_profiles`; the default when routing forbids cloud, or `DANA_TOOL_PROFILE=minimal`) none of the phases above apply: every CAD call offers the same eight single-part tools in a compact form (948 tokens) and there is no planning step. Holes, slots and countersinks go through `create_freecad_feature_on_face`. Dispatch still validates every call against the full ToolSpec.
 The evals fail on any turn over 2,000, and
 `test_no_cad_phase_offers_the_uncapped_catalog` drives every FSM state.
 Tools are found lazily (`search_tool_catalog` / `load_specific_tool`);
