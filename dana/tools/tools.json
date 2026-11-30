@@ -1406,13 +1406,13 @@
         {
           "name": "u",
           "type": "number",
-          "required": true,
+          "required": false,
           "description_en": "Feature centre along the face's horizontal axis, in mm from the face centre (0, 0 = face centre)."
         },
         {
           "name": "v",
           "type": "number",
-          "required": true,
+          "required": false,
           "description_en": "Feature centre along the face's vertical axis, in mm from the face centre (0, 0 = face centre)."
         },
         {

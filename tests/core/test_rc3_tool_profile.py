@@ -207,3 +207,26 @@ def test_a_minimal_turn_seeds_no_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     assert server._should_seed_plan(request, "rc3-seed")  # full: a multi-step request is seeded
     monkeypatch.setenv("DANA_TOOL_PROFILE", "minimal")
     assert not server._should_seed_plan(request, "rc3-seed")
+
+
+def test_feature_on_face_takes_positions_without_u_and_v(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RC3 benchmark: the 14b sent positions alone (u, v are ignored then)
+    and was refused "requires numeric u, v, extent" in three cases."""
+    from dana.platform.mock import MockControlPlane, MockFreeCADEngine
+
+    monkeypatch.setenv("DANA_TOOL_PROFILE", "minimal")
+    set_session_id("rc3-positions")
+    try:
+        engine, cp = MockFreeCADEngine(), MockControlPlane()
+        box = {"name": "Plate", "length": 100, "width": 60, "height": 5}
+        assert rd.dispatch_tool_call(ToolCall("create_freecad_box", box), engine, cp).ok
+        holes = rd.dispatch_tool_call(ToolCall("create_freecad_feature_on_face", {
+            "object_name": "Plate", "face": "top", "shape": "circle", "operation": "cut", "radius": 2.5,
+            "extent": 5, "positions": [[-42, -22], [42, -22], [-42, 22], [42, 22]]}), engine, cp)
+        assert holes.ok, holes.message
+        neither = rd.dispatch_tool_call(ToolCall("create_freecad_feature_on_face", {
+            "object_name": holes.payload["name"], "face": "top", "shape": "circle", "operation": "cut",
+            "radius": 1, "extent": 5}), engine, cp)
+        assert neither.ok is False and "u, v (or positions=[[u, v], ...])" in neither.message
+    finally:
+        set_session_id(DEFAULT_SESSION_ID)

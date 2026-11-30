@@ -5668,12 +5668,22 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
     # object_name has already been redirected to its resolve_living_leaf by
     # dispatch_tool_call's _apply_topology_redirects, before this handler
     # ever runs — see that function's docstring.
+    # RC3: with positions=[[u, v], ...] the single u, v are ignored, so they
+    # are not required then (a live 14b run sent positions alone, correctly,
+    # and was refused three cases running). They default to the first centre.
+    positions = args.get("positions")
+    first = positions[0] if isinstance(positions, list) and positions and isinstance(positions[0], list) else None
+    u_arg = args.get("u") if args.get("u") is not None or first is None else first[0]
+    v_arg = args.get("v") if args.get("v") is not None or first is None or len(first) < 2 else first[1]
     try:
-        u = float(args.get("u"))
-        v = float(args.get("v"))
+        u = float(u_arg)
+        v = float(v_arg)
         extent = float(args.get("extent"))
     except (TypeError, ValueError):
-        return {"ok": False, "error": "create_freecad_feature_on_face requires numeric u, v, extent"}
+        return {
+            "ok": False,
+            "error": "create_freecad_feature_on_face requires numeric extent, and u, v (or positions=[[u, v], ...])",
+        }
     radius = args.get("radius")
     width = args.get("width")
     length = args.get("length")
