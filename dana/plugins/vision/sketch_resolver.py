@@ -34,8 +34,10 @@ from typing import Any
 
 from dana.plugins.vision.sketch_constraints import (
     BASE_FIELDS,
+    DIAMETER_FIELDS,
     FEATURE_FIELDS,
     FEATURE_OPTIONAL_FIELDS,
+    RADIUS_FIELDS,
     Callout,
     Feature,
     SketchGraph,
@@ -69,10 +71,8 @@ EDGE_BREAK_SHARE = 0.45
 OVERSHOOT_MM = 1.0
 
 _UNIT_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4}
-_DIAMETER_FIELDS = frozenset(
-    {"diameter", "bore_diameter", "flange_diameter", "bolt_circle_diameter", "countersink_diameter", "hole_diameter"}
-)
-_RADIUS_FIELDS = frozenset({"radius"})
+_DIAMETER_FIELDS = DIAMETER_FIELDS
+_RADIUS_FIELDS = RADIUS_FIELDS
 # Where a "t = 5" thickness callout may go (RC2).
 _THICKNESS_FIELDS = frozenset({"thickness", "flange_thickness", "wall", "floor"})
 

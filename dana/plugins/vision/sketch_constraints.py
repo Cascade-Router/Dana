@@ -73,6 +73,25 @@ PATTERN_FIELDS: dict[str, tuple[str, ...]] = {
     "linear": ("spacing",),
 }
 
+# The fields a diameter (Ø) or radius (R) callout may measure. A Ø on a
+# length (RC3's flange read: "Ø80" on base.length of a "plate") is refused
+# in the graph, so the one repair pass can fix it; the resolver also asks.
+DIAMETER_FIELDS = frozenset(
+    {"diameter", "bore_diameter", "flange_diameter", "bolt_circle_diameter", "countersink_diameter", "hole_diameter"}
+)
+RADIUS_FIELDS = frozenset({"radius"})
+
+# What each pattern looks like on a drawing (RC3): the field guide used to
+# name only each pattern's fields, and a 7B VLM read four corner holes as a
+# linear row, which then had no spacing to build from.
+PATTERN_MEANINGS: dict[str, str] = {
+    "single": "one feature",
+    "symmetric_4_corner": "four, one near each corner, placed by edge_margin (edge to centre) or "
+    "spacing_x/spacing_y (centre to centre)",
+    "bolt_circle": "evenly spaced on a circle, placed by bolt_circle_diameter (PCD)",
+    "linear": "a straight row, placed by spacing (centre to centre)",
+}
+
 # A callout's text: an optional "4x" count, an optional symbol (Ø, R, M,
 # or a thickness: "t = 5", "T=2.5mm", "THK 3"), a number (decimal or a
 # simple fraction), an optional unit, an optional THRU. Anything else is
@@ -115,6 +134,10 @@ def parse_callout(text: str) -> dict[str, object] | None:
         "number": number,
         "unit": unit,
     }
+
+
+# Joins several wrong-target problems in one validation error (RC3).
+PROBLEM_SEPARATOR = " | "
 
 
 class _Strict(BaseModel):
@@ -177,6 +200,7 @@ class SketchGraph(_Strict):
             raise ValueError("'base' is reserved for the base body")
         features = {f.id: f for f in self.features}
         required, optional = BASE_FIELDS[self.base.kind]
+        problems: list[str] = []
         for callout in self.callouts:
             owner, field_name = callout.target.split(".", 1)
             if owner == "base":
@@ -186,11 +210,19 @@ class SketchGraph(_Strict):
                 allowed = (*FEATURE_FIELDS[feature.kind], *FEATURE_OPTIONAL_FIELDS.get(feature.kind, ()),
                            *PATTERN_FIELDS[feature.pattern])
             else:
-                raise ValueError(f"callout {callout.text!r} targets unknown feature {owner!r}")
+                problems.append(f"callout {callout.text!r} targets unknown feature {owner!r}")
+                continue
             if field_name not in allowed:
-                raise ValueError(
-                    f"callout {callout.text!r} targets {callout.target!r}; {owner} takes {', '.join(allowed)}"
-                )
+                problems.append(f"callout {callout.text!r} targets {callout.target!r}; {owner} takes {', '.join(allowed)}")
+                continue
+            symbol = (parse_callout(callout.text) or {}).get("symbol")
+            if symbol in ("Ø", "R") and field_name not in DIAMETER_FIELDS | RADIUS_FIELDS:
+                what = "a diameter" if symbol == "Ø" else "a radius"
+                problems.append(f"callout {callout.text!r} targets {callout.target!r}; it is {what}, "
+                                f"and {field_name} is a length")
+        if problems:
+            # All of them, so the one repair pass can fix every target (RC3).
+            raise ValueError(PROBLEM_SEPARATOR.join(problems))
         return self
 
 
@@ -204,6 +236,10 @@ __all__ = (
     "FEATURE_FIELDS",
     "FEATURE_OPTIONAL_FIELDS",
     "PATTERN_FIELDS",
+    "PATTERN_MEANINGS",
+    "PROBLEM_SEPARATOR",
+    "DIAMETER_FIELDS",
+    "RADIUS_FIELDS",
     "BaseBody",
     "Callout",
     "Feature",

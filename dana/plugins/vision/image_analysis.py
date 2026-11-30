@@ -15,12 +15,19 @@ import io
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
+from pydantic import ValidationError
 
-from dana.core.model_provider import ModelProvider, cloud_fallback_enabled, cloud_provider_name, ensure_dotenv_loaded
+from dana.core.model_provider import (
+    ModelProvider,
+    cloud_fallback_enabled,
+    cloud_provider_name,
+    ensure_dotenv_loaded,
+)
 from dana.plugins.os.file_system import PathEscapeError, resolve_sandboxed_path
 from dana.plugins.vision.ocr_grounding import extract_blueprint_dimensions
 from dana.plugins.vision.sketch_constraints import (
@@ -28,10 +35,12 @@ from dana.plugins.vision.sketch_constraints import (
     FEATURE_FIELDS,
     FEATURE_OPTIONAL_FIELDS,
     PATTERN_FIELDS,
+    PATTERN_MEANINGS,
+    PROBLEM_SEPARATOR,
     SketchGraph,
+    parse_callout,
 )
 from dana.plugins.vision.sketch_resolver import Resolution, resolve_sketch
-from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +60,8 @@ def _field_guide() -> str:
     features = "; ".join(
         f"{kind} {', '.join((*FEATURE_FIELDS[kind], *FEATURE_OPTIONAL_FIELDS.get(kind, ())))}" for kind in FEATURE_FIELDS
     )
-    patterns = "; ".join(f"{p} {', '.join(fields)}" for p, fields in PATTERN_FIELDS.items() if fields)
-    return f"Base fields: {bases}.\nFeature fields: {features}.\nPattern fields: {patterns}."
+    patterns = "; ".join(f"{p} = {PATTERN_MEANINGS[p]}" for p in PATTERN_FIELDS)
+    return f"Base fields: {bases}.\nFeature fields: {features}.\nPatterns: {patterns}."
 
 
 # RC2: one compact, valid graph of a part none of the fixtures is (a
@@ -393,6 +402,65 @@ def _allowed_targets(data: Any) -> list[str]:
     return out
 
 
+_COUNT_ONLY = re.compile(r"^\s*\d+\s*[x×X]\s*$")
+_TARGET_PROBLEM = re.compile(r"callout (?P<text>'[^']*'|\"[^\"]*\") targets '(?P<target>[^']+)'")
+_BOLT_CIRCLE_TEXT = re.compile(r"\b(?:P\.?C\.?D|B\.?C\.?D?)\b", re.IGNORECASE)
+# The field a callout's own symbol names (parse_callout's symbol).
+_SYMBOL_FIELD = {"Ø": "diameter", "M": "diameter", "R": "radius", "T": "thickness"}
+
+
+def _features_by_id(data: Any) -> dict[str, dict[str, Any]]:
+    features = data.get("features") if isinstance(data, dict) else None
+    return {f["id"]: f for f in features or [] if isinstance(f, dict) and isinstance(f.get("id"), str)}
+
+
+def _owner_fields(data: Any, owner: str) -> tuple[str, ...]:
+    if owner == "base":
+        base = data.get("base") if isinstance(data, dict) and isinstance(data.get("base"), dict) else {}
+        required, optional = BASE_FIELDS.get(base.get("kind"), ((), ()))
+        return (*required, *optional)
+    feature = _features_by_id(data).get(owner)
+    if feature is None:
+        return ()
+    kind, pattern = feature.get("kind"), feature.get("pattern") or "single"
+    return (*FEATURE_FIELDS.get(kind, ()), *FEATURE_OPTIONAL_FIELDS.get(kind, ()), *PATTERN_FIELDS.get(pattern, ()))
+
+
+def _target_hint(problem: str, data: Any) -> str:
+    """The fix for one wrong callout target (RC3), as specific as the
+    graph allows: the field the callout's notation names (PCD is a bolt
+    circle, Ø a diameter), or the pattern that has the field it aimed at."""
+    match = _TARGET_PROBLEM.search(problem)
+    if not match:
+        return ""
+    text, target = match.group("text")[1:-1], match.group("target")
+    owner, _, field = target.partition(".")
+    features = _features_by_id(data)
+    if _BOLT_CIRCLE_TEXT.search(text):
+        hole = owner if (features.get(owner) or {}).get("kind") == "hole" else next(
+            (fid for fid, f in features.items() if f.get("kind") == "hole"), None)
+        if hole:
+            return (f'"{text}" is a bolt-circle diameter: {{"target": "{hole}.bolt_circle_diameter", "text": "{text}"}}, '
+                    f'with {hole}\'s "pattern": "bolt_circle" and its "count"')
+    if field == "count":
+        return f"a count is the feature's own \"count\" ({owner}'s \"count\"), not a callout; leave this callout out"
+    parsed = parse_callout(text) or {}
+    implied = _SYMBOL_FIELD.get(str(parsed.get("symbol") or ""))
+    if implied and implied != field and implied in _owner_fields(data, owner):
+        return f'"{text}" is a {implied}: {{"target": "{owner}.{implied}", "text": "{text}"}}'
+    if implied == "diameter" and owner == "base":
+        round_kinds = [k for k, (req, opt) in BASE_FIELDS.items() if "diameter" in (*req, *opt)]
+        return (f'"{text}" is a diameter, which this base kind has no field for; a round base is kind '
+                + " or ".join(f'"{k}"' for k in round_kinds) + " (base.diameter)")
+    if owner in features:
+        having = [p for p, fields in PATTERN_FIELDS.items() if field in fields]
+        if having and having[0] != (features[owner].get("pattern") or "single"):
+            count = ' and its "count"' if having[0] in ("linear", "bolt_circle") else ""
+            return f'{field} belongs to pattern "{having[0]}": set {owner}\'s "pattern": "{having[0]}"{count}'
+    allowed = [f"{owner}.{f}" for f in _owner_fields(data, owner)]
+    return f"{owner}'s targets: {', '.join(allowed)}" if allowed else ""
+
+
 def _repair_hint(err: dict[str, Any], data: Any) -> str:
     """What to do about one schema error, in the terms a small VLM can act
     on (RC2): where a number belongs, which targets exist, what a name or a
@@ -407,6 +475,9 @@ def _repair_hint(err: dict[str, Any], data: Any) -> str:
     if (loc[-1:] == ("target",) and loc[:1] == ("callouts",)) or "targets" in msg:
         allowed = _allowed_targets(data)
         return f"allowed targets: {', '.join(allowed[:24])}" if allowed else "a target is base.<field> or <feature id>.<field>"
+    if loc[-1:] == ("text",) and isinstance(got, str) and _COUNT_ONLY.match(got):
+        return (f"\"{got}\" is a count, not a dimension: put it in the feature's \"count\" and leave this callout "
+                f"out (or keep the dimension it prefixes, e.g. \"{got.strip()} Ø<diameter>\")")
     if loc[-1:] == ("text",) and "not a dimension" in msg:
         return 'text is only the printed dimension, e.g. "60", "Ø8", "4x M4", "R3", "PCD 60", "t = 5"'
     return ""
@@ -416,10 +487,17 @@ def _schema_errors(exc: ValidationError, data: Any = None) -> str:
     lines = []
     for err in exc.errors()[:8]:
         path = ".".join(str(p) for p in err["loc"]) or "graph"
+        msg = str(err["msg"])
+        if "targets" in msg and not err["loc"]:
+            # One line per wrong callout target, each with its own fix (RC3).
+            for problem in msg.removeprefix("Value error, ").split(PROBLEM_SEPARATOR):
+                hint = _target_hint(problem, data)
+                lines.append(f"- {problem}" + (f"; {hint}" if hint else ""))
+            continue
         got = err.get("input")
         shown = f" (got {json.dumps(got, ensure_ascii=False)[:60]})" if isinstance(got, (str, int, float)) else ""
         hint = _repair_hint(err, data)
-        lines.append(f"- {path}: {err['msg']}{shown}" + (f"; {hint}" if hint else ""))
+        lines.append(f"- {path}: {msg}{shown}" + (f"; {hint}" if hint else ""))
     return "\n".join(lines)
 
 

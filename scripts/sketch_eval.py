@@ -107,6 +107,7 @@ def evaluate(name: str, expected: dict[str, Any], cad: Any, *, live: bool) -> di
             row["score"] = score_graph(None, expected["graph"])
             return row
     row["score"] = score_graph(graph, expected["graph"])
+    row["graph"] = graph  # what was read, for the --json report (RC3)
     rd._SKETCH_GRAPH_REGISTRY[sid] = graph
     log = CadCallLog()
     built = rd.dispatch_tool_call(ToolCall(rd.SKETCH_BUILD_TOOL_ID, {}), cad, None, call_log=log)
