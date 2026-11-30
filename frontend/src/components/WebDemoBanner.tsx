@@ -39,10 +39,10 @@ export function WebDemoBanner() {
   return (
     <div className="web-demo-banner" role="status">
       <span className="web-demo-banner__text">
-        <strong>Dana Web Demo</strong> — you're viewing the sandboxed headless demo. Native desktop
+        <strong>TolerCAD Web Demo</strong> — you're viewing the sandboxed headless demo. Native desktop
         features like local FreeCAD rendering and Aider self-healing are simulated or unavailable here.{" "}
         <a
-          href="https://github.com/Cascade-Router/Dana"
+          href="https://github.com/tolerium/tolercad"
           target="_blank"
           rel="noopener noreferrer"
           className="web-demo-banner__link"

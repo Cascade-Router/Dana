@@ -1,5 +1,5 @@
 /**
- * Stage 9.1 — Hugging Face Space client for Dānā.
+ * Stage 9.1 — Hugging Face Space client for the legacy TolerCAD demo.
  *
  * The Space's app.py is a gr.Blocks app that exposes named endpoints only
  * (`chat`, `artifacts`), not the legacy `/api/predict` / `/run/predict`
@@ -42,7 +42,7 @@ export function getHfApiBase(): string {
 
 function warmingMessage(detail?: string): string {
   const extra = detail ? ` (${detail})` : "";
-  return `Dānā is warming up…${extra} Please try again in a moment.`;
+  return `TolerCAD is warming up…${extra} Please try again in a moment.`;
 }
 
 function friendlyError(err: unknown): HfPredictErr {
@@ -53,7 +53,7 @@ function friendlyError(err: unknown): HfPredictErr {
   if (/failed to fetch|networkerror|load failed|cors|could not resolve app config|space.*(sleep|build|start)|502|503|504/i.test(msg)) {
     return { ok: false, warming: true, message: warmingMessage("cannot reach Hugging Face Space") };
   }
-  return { ok: false, message: `Could not reach Dānā: ${msg.slice(0, 160)}` };
+  return { ok: false, message: `Could not reach TolerCAD: ${msg.slice(0, 160)}` };
 }
 
 const clients = new Map<string, Promise<Client>>();
@@ -112,7 +112,7 @@ export async function predictDana(
     const data = (result.data as unknown[] | undefined) ?? [];
     const reply = typeof data[0] === "string" ? data[0].trim() : "";
     if (!reply) {
-      return { ok: false, message: "Dānā returned an empty response." };
+      return { ok: false, message: "TolerCAD returned an empty response." };
     }
     return { ok: true, text: reply };
   } catch (err) {

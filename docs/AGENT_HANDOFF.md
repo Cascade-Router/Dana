@@ -1,22 +1,25 @@
-# Dānā — handoff for a research & development agent
+# TolerCAD — handoff for a research & development agent
 
 **As of:** 2026-11-29 · **HEAD:** the RC4 docs commit on `main`; RC3 and RC4 are local, not pushed (`2d545df`, RC2, = `origin/main`) · **CI:** Build, Hugging Face sync and website deploy all green on `630e371`.
+
+**Branding:** TolerCAD is the public product by Tolerium. The internal Python package remains `dana` for v1.0 stability; older benchmark notes and deployments below retain their historical names and values.
 
 This brief covers what the repository is, what has been built and verified, the rules that keep it working, and the open problems worth researching. Read `README.md` and `ARCHITECTURE.md` next: `ARCHITECTURE.md` is also read by the agent at runtime, so keep it accurate.
 
 ---
 
-## 1. What Dānā is
+## 1. What TolerCAD is
 
-An open-source, multi-step LLM agent that designs mechanical parts. A user describes a part in chat, or uploads a sketch. Dānā plans the build, drives a headless FreeCAD kernel through about 90 typed tools, checks its own geometry deterministically, and produces manufacturing deliverables: a standalone FreeCAD macro, STEP/STL/GLB, a dimensioned 2D blueprint (PDF/SVG/DXF), a costed BOM with a tip-over check, URDF, a printability report and G-code. The model chooses the next operation; deterministic code owns every number: geometry, measurement, collisions, rebuilds.
+An open-source, multi-step CAD engineering product that designs mechanical parts. A user describes a part in chat, or uploads a sketch. TolerCAD plans the build, drives a headless FreeCAD kernel through about 90 typed tools, checks its own geometry deterministically, and produces manufacturing deliverables: a standalone FreeCAD macro, STEP/STL/GLB, a dimensioned 2D blueprint (PDF/SVG/DXF), a costed BOM with a tip-over check, URDF, a printability report and G-code. The model chooses the next operation; deterministic code owns every number: geometry, measurement, collisions, rebuilds.
 
 It is published as an engineering portfolio piece (AGPL-3.0).
 
 | | |
 |---|---|
-| Repo | `github.com/Cascade-Router/Dana` |
-| Hosted demo | Hugging Face Space `AMIXXM/Dana` (Gradio `app.py`, mock CAD engine, no FreeCAD) |
-| Website | `cascade-router.github.io/Dana/` (Astro, `website/`) |
+| Repo | `github.com/tolerium/tolercad` |
+| Former repo | `github.com/Cascade-Router/Dana` (historical location before transfer) |
+| Hosted demo | Legacy Hugging Face Space `AMIXXM/Dana` (Gradio `app.py`, mock CAD engine, no FreeCAD) |
+| Website | `tolerium.github.io/tolercad/` (Astro, `website/`) |
 | Stack | Python 3.11/3.12 · FastAPI + WebSockets · React/TypeScript + Tauri (`frontend/`) · FreeCAD 1.1 headless (`FreeCADCmd`) · Ollama · trimesh + manifold3d · ezdxf + matplotlib · Jinja2 |
 | Models | Router-selected (`routing_config.yaml`): DeepSeek (paid, priority 1), Gemini, OpenRouter free tier (`nemotron-3-ultra-550b-a55b:free` since Phase 16; it scored 6/6 on the smoke cases where `nemotron-3.5-lightning:free` scored 2/9), Groq, local `qwen2.5-coder:14b` as terminal fallback |
 | Design target | One 8 GB GPU (RTX 2080, 8,192-token context) or free/cheap cloud models |
@@ -118,7 +121,7 @@ Per-phase maximum tool-schema tokens in the evals: planning 1,521 · executing 1
 | RC3 | A `minimal` tool profile for the local lane (`dana.core.tool_profiles`: eight single-part CAD tools, 948 schema tokens, no planning step; `live_check --tool-profile`); a reply with no tool call that leaves a CAD request untouched is nudged back at most twice per turn, and the unacknowledged-failure override shares that cap (RC2's 7b looped on it 19 times); argument errors carry one line showing the call done right, generated from the ToolSpec; the VLM prompt says what each hole pattern looks like, every wrong callout target is reported in one repair pass with its fix, and a Ø on a length field is a schema error; `create_freecad_feature_on_face` takes `positions` without `u`, `v` (found by the benchmark) | `a995a2a` `b9f8a0c` `649a7ae` `10b754c` |
 | RC4 | `create_freecad_feature_on_face` takes `origin` (`"center"`, the default, or `"corner"`: u in [0, W], v in [0, H] from the face's minimum corner), converted in code at run time against the real face (FreeCAD template and mock), kept through rebuilds and macros; an off-face or empty-cut refusal whose numbers fit the other frame gives them converted (identical text on both engines; digest cap 400 → 600 characters, FreeCAD's temp-file banner stripped); a positions-only face feature replays, so turn 2 can edit it; plain local completions (the context distiller) use native `/api/chat` with `num_ctx`, and `run_kobayashi_maru.py --num-ctx` | `6e8a6ae` |
 
-Recurring lesson: **every live-model run found Dana-side defects that scripted tests could not.** Each run so far led to fixes in descriptions, error text, phase offering or prompt wording, each locked in afterwards by a deterministic test.
+Recurring lesson: **every live-model run found product-side defects that scripted tests could not.** Each run so far led to fixes in descriptions, error text, phase offering or prompt wording, each locked in afterwards by a deterministic test.
 
 ---
 
@@ -129,7 +132,7 @@ Ordered roughly by expected value. Each item states what is known, not what is a
 1. **Live-model evaluation at scale.** Single full runs on `nemotron-3-ultra-550b-a55b:free` scored 9/12 (Phase 15) and 7/12 (Phase 16). Phase 17 fixed the levers Phase 16 found and ran `--all --repeat 2`: **11/24 (45.8 %)**, Run 1 5/12, Run 2 6/12. Five of the 12 cases flipped between the two runs, so one case run is close to a coin toss for the middle cases. The binomial standard error on 11/24 is about ±10 points, and the three phases' 27/48 (56 %) pooled is the best estimate so far. The bookkeeping fixes held: `mark_task_completed` was 3.1 % of calls (8.4 % in Phase 16, 17.9 % in Phase 15), 11.8 calls per turn. Phase 17's failures (Run 1 / Run 2):
    - *Always passed:* mounting plate, motor mount, hole spacing + fillets.
    - *Always failed, model:* L-bracket (legs laid flat, as in every phase); enclosure (the lip boxes met only corner to corner: a valid, closed B-rep with 4 edges shared by 4 faces, whose tessellation is not watertight; the DFM gate failed it both times. RC1 refuses that boolean, names the edges and asks for a 0.1 mm overlap); sensor bracket (countersinks built as plain cylinders, then holes never cut).
-   - *Always failed, Dana lever (fixed in Phase 18):* t3 face cutout turn 2. Both runs put the pocket at u, v = (25, 10), the face's corner, and the engine accepted it because the centre lay exactly on the face edge, cutting a quarter pocket. t3 wall thickness Run 2 failed the same way (and in Phase 16). Phase 18 refuses a centre within 0.01 mm of the face boundary, naming the face size, the open interior range and that (u, v) are from the face centre.
+   - *Always failed, product-side lever (fixed in Phase 18):* t3 face cutout turn 2. Both runs put the pocket at u, v = (25, 10), the face's corner, and the engine accepted it because the centre lay exactly on the face edge, cutting a quarter pocket. t3 wall thickness Run 2 failed the same way (and in Phase 16). Phase 18 refuses a centre within 0.01 mm of the face boundary, naming the face size, the open interior range and that (u, v) are from the face centre.
    - *Flipped:* flanged spacer, shaft collar, cable clamp (model errors in the failing run); flange bolt count, whose Run 1 again seeded the circular pattern on the bolt circle despite the new `radius` description. Phase 18 added an explicit `center` and echoes `pattern_center` in every circular result.
    *Phase 18 targeted check* (`bec43d5`, $0.00): the three cases those levers came from, twice each: **4/6** (Phase 17: 3/6 on the same cases). Face cutout 2/2 (0/2 before): in one run the new refusal fired on (0, 10), the top edge, and the model corrected the centre and passed. Wall thickness 1/2: the failing run skipped the face tool and drilled with a 3 mm cylinder through a 3.5 mm floor (model). Flange 1/2: the failing run sent `center_x`/`center_y`/`center_z` (refused as unknown arguments; RC1 folds those aliases into `center`), then the provider dropped the connection with an SSL error (network, not CAD). The 3-case smoke set passed 3/3. 200 calls, max 1,846 tool tokens. With two runs per case this confirms the refusal works live, not a rate change.
    Lightning's failures are loose solids and invented arguments until the 30-step cap, now met by the deterministic unknown-argument errors. *Quota:* the OpenRouter free tier allows about 1,000 requests per day per account; `--all --repeat 2` used 450 calls. `live_check.py` now flushes the report after every case run, stops on a quota 429 (that case marked unmeasured) and continues with `--resume REPORT`; this has only been exercised by unit tests so far. *Research:* `--repeat 3+` for per-case rates, the paid lane only if a free model stops being enough, and the local model (item 3).
@@ -151,7 +154,7 @@ Ordered roughly by expected value. Each item states what is known, not what is a
 
 - **Environment:** Windows 11 dev box, `.venv` (use `.venv/Scripts/python`), FreeCAD 1.1 at `C:\Program Files\FreeCAD 1.1\bin\FreeCADCmd.exe`, Node for `frontend/` and `website/`. Bash heredocs can mangle backslashes, so put edit scripts in files.
 - **Before a change:** read the code a directive assumes is broken. Several briefs in this thread had false premises (e.g. `.env` provider, "every triangle drawn", a sketch→IR executor that doesn't exist).
-- **Verify:** pytest → offline evals → Kobayashi `--mock` → Playwright → both builds → both CI gates. A clean `git worktree` is a good place to verify a commit while working on the next: `dana` is not pip-installed and pytest's `pythonpath` is `.`, so the worktree tests its own code. Then check GitHub Actions for the pushed SHA (`api.github.com/repos/Cascade-Router/Dana/actions/runs?head_sha=…`, public, no auth needed).
+- **Verify:** pytest → offline evals → Kobayashi `--mock` → Playwright → both builds → both CI gates. A clean `git worktree` is a good place to verify a commit while working on the next: `dana` is not pip-installed and pytest's `pythonpath` is `.`, so the worktree tests its own code. Then check GitHub Actions for the pushed SHA (`api.github.com/repos/tolerium/tolercad/actions/runs?head_sha=…`, public, no auth needed).
 - **Live checks:** `python scripts/live_check.py` (`--list`, `--case ID`, `--tier N`, `--all`, `--repeat N`, `--engine freecad` for real B-rep scoring; needs FreeCADCmd). By default it uses `routing_config.yaml`'s free OpenRouter model and needs `OPENROUTER_API_KEY` in `.env`. Free slugs rotate; check `openrouter.ai/api/v1/models` and pass `--model`. A non-`:free` model needs `--allow-paid`. For local: `--provider local --model qwen2.5-coder:14b --base-url http://127.0.0.1:11434 --num-ctx 8192` (any OpenAI-compatible server; the URL is the root, without `/v1`).
   - *How it's wired:* it writes a one-entry routing config into the scratch workspace and points `routing_config.ROUTING_CONFIG_PATH` at it. Local mode sets `allow_cloud: false`, the only way the planning turn and geometry turns stay off the cloud. It loads `.env` once, applies the overrides, then stubs `ensure_dotenv_loaded`. It drives the real `/ws/chat` on the mock engine in a scratch workspace.
   - *Approvals:* auto-approve covers geometry. `DANA_UNATTENDED=true` (set by the eval `_ENV`) leaves always-prompt tools (`execute_freecad_script`, `modify_existing_freecad_document`, `dispatch_to_printer`) out of `tools=`, and dispatch refuses them without running anything.

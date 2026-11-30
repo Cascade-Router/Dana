@@ -316,13 +316,13 @@ function RestWorkspaceTree() {
             className="workspace-plugin__mount-btn"
             onClick={handleMountFolder}
             disabled={mounting}
-            title="Grant Dana access to an external folder on this computer"
+            title="Grant TolerCAD access to an external folder on this computer"
           >
             {mounting ? "Mounting…" : "+ Mount Local Folder"}
           </button>
           {mountError && <div className="workspace-plugin__error">{mountError}</div>}
           {mounts.length > 0 && (
-            <ul className="workspace-plugin__mount-list" title="Directories Dana may also read/write">
+            <ul className="workspace-plugin__mount-list" title="Directories TolerCAD may also read/write">
               {mounts.map((m) => (
                 <li key={m} className="workspace-plugin__mount-item" title={m}>
                   {m}

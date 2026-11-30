@@ -712,7 +712,7 @@ export function Viewer3D({ meshUrl, cameraTarget, onSelect }: Props) {
         <div className="viewer3d__placeholder">Failed to render mesh: {meshError}</div>
       )}
       {!contextLost && !meshError && !meshUrl && (
-        <div className="viewer3d__placeholder">No geometry yet — ask Dana to build something.</div>
+        <div className="viewer3d__placeholder">No geometry yet — ask TolerCAD to build something.</div>
       )}
       {!contextLost && jointDefs.length > 0 && (
         <div className="viewer3d__joint-panel">

@@ -1,18 +1,18 @@
-# Dānā — an agentic CAD engineer that turns sketches into FreeCAD models
+# TolerCAD — deterministic AI for mechanical CAD and manufacturing
 
-[![Build](https://github.com/Cascade-Router/Dana/actions/workflows/build.yml/badge.svg)](https://github.com/Cascade-Router/Dana/actions/workflows/build.yml)
+[![Build](https://github.com/tolerium/tolercad/actions/workflows/build.yml/badge.svg)](https://github.com/tolerium/tolercad/actions/workflows/build.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
 
-Dānā is an open-source, multi-step LLM agent that designs mechanical parts. You describe a part, or hand it a drawing. It plans the build, drives a real FreeCAD kernel through ~90 typed tools, checks its own geometry, and exports a standalone FreeCAD macro that rebuilds the part without the agent.
+TolerCAD is Tolerium's open-source, multi-step CAD engineering product. Describe a part or provide a drawing; it plans the build, drives a real FreeCAD kernel through typed tools, verifies geometry, and exports a standalone macro that rebuilds the part without the agent.
 
-It began as a commercial product and is now published as an engineering portfolio piece. The README focuses on the four engineering problems that took the most work, with links to the code that solves each one.
+The internal Python package remains `dana` in v1.0 for stability; public branding does not change module imports, CLI entrypoints, or `DANA_*` environment variables.
 
 | | |
 |---|---|
 | **Stack** | Python 3.11 · FastAPI + WebSockets · React/TypeScript (Tauri desktop shell) · FreeCAD (headless `FreeCADCmd`) · Ollama · Jinja2 |
 | **Models** | Cloud: DeepSeek (primary), Gemini, OpenRouter, Groq · Local: `qwen2.5-coder:14b` (tools), `qwen2.5vl:7b` (vision) |
-| **Tests** | 1,884 pytest cases, blocking in CI, no live model or GPU needed · Playwright UI tests against a mock backend · a 12-case live-model benchmark run by hand |
+| **Tests** | 1,983 pytest cases, blocking in CI, no live model or GPU needed · Playwright UI tests against a mock backend · a 12-case live-model benchmark run by hand |
 
 ---
 
@@ -69,7 +69,7 @@ What a chat session gives you besides the conversation:
 
 **Solution** ([`.github/workflows/build.yml`](.github/workflows/build.yml)):
 
-- **Full pytest suite as a blocking job:** 1,884 tests. It runs on Python 3.12 under `xvfb`, with `--strict-markers` and a per-test timeout. Failures are parsed out of the JUnit XML into GitHub `::error` annotations, so they show on the PR without opening the log.
+- **Full pytest suite as a blocking job:** 1,983 tests. It runs on Python 3.12 under `xvfb`, with `--strict-markers` and a per-test timeout. Failures are parsed out of the JUnit XML into GitHub `::error` annotations, so they show on the PR without opening the log.
 - **Space smoke test.** It imports `app.py` from the exact payload `deploy/stage_space.sh` ships, with the pinned Gradio version.
 - **Frontend build.** It runs the same `tsc && vite build` that Vercel runs.
 - **Gated deploy.** The Hugging Face sync runs on `workflow_run` only after Build succeeds.
@@ -116,7 +116,7 @@ What a chat session gives you besides the conversation:
 Requires Python 3.11, [FreeCAD](https://www.freecad.org/downloads.php) 1.0+, [Ollama](https://ollama.com/), and Node 20+ for the UI.
 
 ```bash
-git clone https://github.com/Cascade-Router/Dana.git && cd Dana
+git clone https://github.com/tolerium/tolercad.git && cd tolercad
 python -m venv .venv && source .venv/bin/activate     # Windows: .\.venv\Scripts\activate
 pip install -r requirements.txt -r requirements-dev.txt
 cp .env.example .env                                   # OLLAMA_URL defaults to http://localhost:11434
@@ -129,7 +129,7 @@ ollama pull qwen2.5vl:7b                               # local vision (or set DA
 ./launch_dana.sh                                       # Windows: powershell -File launch_dana.ps1
 ```
 
-With no cloud keys set, Dānā runs fully locally on Ollama. Add `DEEPSEEK_API_KEY` (or another provider's key) to `.env` to enable cloud routing.
+With no cloud keys set, TolerCAD runs fully locally on Ollama. Add `DEEPSEEK_API_KEY` (or another provider's key) to `.env` to enable cloud routing.
 
 Run the test suite (no GPU, model server or API key needed):
 

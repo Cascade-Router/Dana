@@ -107,7 +107,7 @@ export async function openPluginWindow(plugin: PluginDefinition): Promise<void> 
 
   new WebviewWindow(label, {
     url: `/#/plugin/${plugin.id}`,
-    title: `Dana — ${plugin.name}`,
+    title: `TolerCAD — ${plugin.name}`,
     width: plugin.window.width,
     height: plugin.window.height,
     minWidth: 480,

@@ -56,7 +56,7 @@ function escapeHtml(s: string): string {
 
 function labelFor(role: ChatRole): string {
   if (role === "user") return "User (Text)";
-  if (role === "dana") return "Dānā";
+  if (role === "dana") return "TolerCAD";
   return "System";
 }
 

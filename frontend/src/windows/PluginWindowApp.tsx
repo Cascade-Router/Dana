@@ -23,7 +23,7 @@ export function PluginWindowApp({ pluginId }: { pluginId: PluginId }) {
   }
 
   if (!payload) {
-    return <div className="plugin-window plugin-window--loading">Connecting to Dana…</div>;
+    return <div className="plugin-window plugin-window--loading">Connecting to TolerCAD…</div>;
   }
 
   const pluginState = payload.plugin?.pluginId === pluginId ? payload.plugin : null;

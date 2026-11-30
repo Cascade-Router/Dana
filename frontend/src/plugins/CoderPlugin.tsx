@@ -141,7 +141,7 @@ export default function CoderPlugin({ log }: PluginComponentProps) {
       <div className="coder-plugin__body">
         {runs.length === 0 && (
           <div className="coder-plugin__placeholder">
-            No codebase recon or code tasks yet this session. Ask Dana to look at or change some code.
+            No codebase recon or code tasks yet this session. Ask TolerCAD to look at or change some code.
           </div>
         )}
         {runs.map((run) => (

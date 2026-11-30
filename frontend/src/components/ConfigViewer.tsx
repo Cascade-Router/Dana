@@ -17,7 +17,7 @@ function rowsFromConfig(config: ConfigSnapshot): Row[] {
     {
       label: "MAX_STEPS",
       value: String(config.max_react_iterations),
-      hint: "Max reasoning/tool-call iterations per turn before Dana stops itself (dana.config.MAX_REACT_ITERATIONS).",
+      hint: "Max reasoning/tool-call iterations per turn before TolerCAD stops itself (dana.config.MAX_REACT_ITERATIONS).",
     },
     {
       label: "LLM_MAX_OUTPUT_TOKENS",

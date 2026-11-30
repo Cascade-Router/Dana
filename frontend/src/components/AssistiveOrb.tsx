@@ -34,7 +34,7 @@ export function AssistiveOrb({ state, transcript, onActivate }: Props) {
         className={`assistive-orb__core assistive-orb__core--${state}`}
         onClick={onActivate}
         title={transcript || state}
-        aria-label={`Dana assistant: ${state}`}
+        aria-label={`TolerCAD assistant: ${state}`}
       >
         {state === "speaking" && (
           <span className="assistive-orb__waveform">

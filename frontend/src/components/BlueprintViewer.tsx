@@ -40,7 +40,7 @@ export function BlueprintViewer({ artifacts, sessionId }: Props) {
   if (!svgArtifact || !url) {
     return (
       <div className="blueprint-viewer__placeholder">
-        No 2D blueprint yet — ask Dana to generate one.
+        No 2D blueprint yet — ask TolerCAD to generate one.
       </div>
     );
   }

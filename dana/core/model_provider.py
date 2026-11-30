@@ -806,8 +806,8 @@ class ModelProvider:
                     fallback="https://github.com/",
                 ),
                 "X-Title": _sanitize_header_value(
-                    (os.environ.get("OPENROUTER_APP_TITLE") or "").strip() or "Dana CAD Agent",
-                    fallback="Dana CAD Agent",
+                    (os.environ.get("OPENROUTER_APP_TITLE") or "").strip() or "TolerCAD CAD Agent",
+                    fallback="TolerCAD CAD Agent",
                 ),
             }
             return key, base, model, headers, fallback_models

@@ -279,7 +279,7 @@ def test_resolve_openai_endpoint_openrouter_defaults(monkeypatch: pytest.MonkeyP
     assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
     assert fallback_models == []
     assert headers["HTTP-Referer"] == "https://github.com/"
-    assert headers["X-Title"] == "Dana CAD Agent"
+    assert headers["X-Title"] == "TolerCAD CAD Agent"
 
 
 def test_resolve_openai_endpoint_openrouter_prefers_session_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,7 +377,7 @@ def test_tool_calling_provider_supports_openrouter_override(monkeypatch: pytest.
 
 # --------------------------------------------------------------------------
 # Header sanitization — regression coverage for a real crash:
-# OPENROUTER_APP_TITLE="Dānā CAD Agent" raised UnicodeEncodeError deep in
+# OPENROUTER_APP_TITLE="TolerCAD Café" raised UnicodeEncodeError deep in
 # http.client at request-send time (headers are transmitted as latin-1,
 # a stricter subset of what a Python str can hold), not at the point these
 # dicts get built — so nothing in this module's own code path ever saw an
@@ -389,15 +389,15 @@ def test_tool_calling_provider_supports_openrouter_override(monkeypatch: pytest.
 
 
 def test_sanitize_header_value_strips_non_ascii() -> None:
-    assert _sanitize_header_value("Dānā CAD Agent", fallback="x") == "Dn CAD Agent"
+    assert _sanitize_header_value("TolerCAD Café", fallback="x") == "TolerCAD Caf"
 
 
 def test_sanitize_header_value_falls_back_when_stripping_empties_the_string() -> None:
-    assert _sanitize_header_value("日本語", fallback="Dana CAD Agent") == "Dana CAD Agent"
+    assert _sanitize_header_value("日本語", fallback="TolerCAD CAD Agent") == "TolerCAD CAD Agent"
 
 
 def test_sanitize_header_value_passes_through_plain_ascii_unchanged() -> None:
-    assert _sanitize_header_value("Dana CAD Agent", fallback="x") == "Dana CAD Agent"
+    assert _sanitize_header_value("TolerCAD CAD Agent", fallback="x") == "TolerCAD CAD Agent"
 
 
 def test_resolve_openai_endpoint_openrouter_sanitizes_non_ascii_title(
@@ -407,10 +407,10 @@ def test_resolve_openai_endpoint_openrouter_sanitizes_non_ascii_title(
     never reach the returned headers dict un-sanitized, and resolving the
     endpoint must not raise."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    monkeypatch.setenv("OPENROUTER_APP_TITLE", "Dānā CAD Agent")
+    monkeypatch.setenv("OPENROUTER_APP_TITLE", "TolerCAD Café")
     provider = ModelProvider()
     _key, _base, _model, headers, _fallback_models = provider._resolve_openai_endpoint("openrouter")
-    assert headers["X-Title"] == "Dn CAD Agent"
+    assert headers["X-Title"] == "TolerCAD Caf"
     headers["X-Title"].encode("latin-1")  # must not raise UnicodeEncodeError
 
 
@@ -433,4 +433,4 @@ def test_resolve_openai_endpoint_openrouter_all_non_ascii_title_falls_back(
     monkeypatch.setenv("OPENROUTER_APP_TITLE", "日本語")
     provider = ModelProvider()
     _key, _base, _model, headers, _fallback_models = provider._resolve_openai_endpoint("openrouter")
-    assert headers["X-Title"] == "Dana CAD Agent"
+    assert headers["X-Title"] == "TolerCAD CAD Agent"

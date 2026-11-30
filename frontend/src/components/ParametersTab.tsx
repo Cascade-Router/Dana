@@ -59,7 +59,7 @@ export function ParametersTab({ table, status, onRebuild }: Props) {
   const running = status.state === "running";
   const editable = Boolean(onRebuild) && !table.reason && !running;
   const canRebuild = editable && changed > 0 && !Object.keys(errors).length;
-  // Every dimension a rebuild changed, back to the value Dana chose.
+  // Every dimension a rebuild changed, back to the value the agent chose.
   const baselineOverrides = useMemo(() => {
     const out: Record<string, number> = {};
     for (const param of table.params) {
@@ -72,7 +72,7 @@ export function ParametersTab({ table, status, onRebuild }: Props) {
   if (table.params.length === 0) {
     return (
       <div className="parameters-tab__empty">
-        {table.reason ?? "No editable dimensions yet — they appear here as soon as Dana builds geometry."}
+        {table.reason ?? "No editable dimensions yet — they appear here as soon as TolerCAD builds geometry."}
       </div>
     );
   }
@@ -119,7 +119,7 @@ export function ParametersTab({ table, status, onRebuild }: Props) {
                   <button
                     type="button"
                     className="parameters-tab__baseline"
-                    title={`Back to Dana's value (${param.baseline} ${param.unit}); apply to rebuild`}
+                    title={`Back to TolerCAD's value (${param.baseline} ${param.unit}); apply to rebuild`}
                     aria-label={`Reset ${param.label} to ${param.baseline}`}
                     onClick={() => setDrafts((prev) => ({ ...prev, [param.id]: String(param.baseline) }))}
                   >
@@ -158,7 +158,7 @@ export function ParametersTab({ table, status, onRebuild }: Props) {
           disabled={!editable}
           onClick={() => onRebuild?.(baselineOverrides)}
         >
-          Reset all to Dana's design ({modifiedCount} changed, 0 tokens)
+          Reset all to TolerCAD's design ({modifiedCount} changed, 0 tokens)
         </button>
       )}
       {status.state === "done" && (

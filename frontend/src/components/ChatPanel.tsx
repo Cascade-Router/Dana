@@ -331,14 +331,14 @@ export function ChatPanel({
   return (
     <div className="chat-panel">
       <div className="chat-panel__header">
-        <h1>Dana</h1>
+        <h1>TolerCAD</h1>
         <span className={`chat-panel__status chat-panel__status--${connection}`}>{connection}</span>
       </div>
 
       <div className="chat-panel__messages">
         {messages.length === 0 && (
           <p className="chat-panel__empty">
-            Ask Dana to do something (e.g. &quot;build a box 60x40x20&quot;).
+            Ask TolerCAD to do something (e.g. &quot;build a box 60x40x20&quot;).
           </p>
         )}
         {messages.map((m, i) =>
@@ -464,7 +464,7 @@ export function ChatPanel({
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Ask Dana to do something..."
+          placeholder="Ask TolerCAD to do something..."
         />
         <button type="submit" disabled={connection !== "open"}>
           Send
