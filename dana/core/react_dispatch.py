@@ -39,6 +39,13 @@ from dana.core.model_provider import ModelProvider, tool_calling_provider
 from dana.core.openai_tool_bridge import DeltaCallback, StreamAborted, interrupt_response, reset_stream
 from dana.core.routing_config import cloud_allowed
 from dana.core.skill_loader import delete_skill, load_user_skills, read_skill_source, save_skill
+from dana.core.tool_profiles import (
+    MINIMAL_CAD_PROMPT,
+    MINIMAL_TOOL_IDS,
+    MINIMAL_TOOL_TOKEN_BUDGET,
+    minimal_profile_active,
+    minimal_tool_schemas,
+)
 from dana.core.tool_retrieval import narrow_tool_ids_by_query
 from dana.session_context import get_session_id
 from dana.tools.registry import get_tool_registry, is_bindable_tool
@@ -2327,6 +2334,14 @@ def _parameter_edit_tool_ids(session_id: str | None) -> frozenset[str]:
     else nothing -- so a fresh session's schemas don't carry it."""
     sid = session_id if session_id is not None else get_session_id()
     return frozenset({PARAMETER_EDIT_TOOL_ID}) if _OBJECT_PATH_REGISTRY.get(sid) else frozenset()
+
+
+def minimal_profile_tool_ids(session_id: str | None) -> frozenset[str]:
+    """The minimal profile's tools for this call: all of
+    ``MINIMAL_TOOL_IDS``, except the parameter edit before there is any
+    geometry to edit (as ``_parameter_edit_tool_ids`` does for ``full``)."""
+    tools = frozenset(MINIMAL_TOOL_IDS)
+    return tools if _parameter_edit_tool_ids(session_id) else tools - {PARAMETER_EDIT_TOOL_ID}
 
 
 def _tool_update_cad_parameters(_args: dict[str, Any], _engine: Any, _cp: Any) -> dict[str, Any]:
@@ -8076,14 +8091,19 @@ def build_system_prompt(
         active_plugins & {"freecad", "freecad_essential", "freecad_full"}
     )
     fsm_phase = "idle"
-    if freecad_active and active_plugins is not None:
+    minimal_profile = freecad_active and active_plugins is not None and minimal_profile_active()
+    if minimal_profile:
+        fsm_phase = "minimal"  # RC3: no plan phases; see tool_profiles
+    elif freecad_active and active_plugins is not None:
         if not _get_has_plan(session_id):
             fsm_phase = "planning"
         else:
             state = _get_fsm_state(session_id)
             fsm_phase = state if state in ("executing", "validating") else "idle"
 
-    if fsm_phase == "planning":
+    if fsm_phase == "minimal":
+        lines = [MINIMAL_CAD_PROMPT]
+    elif fsm_phase == "planning":
         lines = [_build_planner_prompt()]
     elif fsm_phase in ("executing", "validating"):
         active_task = _active_task(session_id)
@@ -8112,7 +8132,8 @@ def build_system_prompt(
         lines = [_FREECAD_SYSTEM_PROMPT if freecad_active else _CORE_SYSTEM_PROMPT]
         if freecad_active:
             lines.append(_CAD_AGENT_PROTOCOL)
-    lines.append(_SKILL_DEBUGGING_SECTION)
+    if fsm_phase != "minimal":  # no skill tools are offered under the minimal profile
+        lines.append(_SKILL_DEBUGGING_SECTION)
     centroid = active_selection.get("centroid") if active_selection else None
     normal = active_selection.get("normal") if active_selection else None
     if centroid:
@@ -8491,6 +8512,7 @@ async def _call_llm_once(
     is_planning_phase: bool = False,
     state_overlay: str = "",
     on_delta: DeltaCallback | None = None,
+    minimal_profile: bool = False,
 ) -> dict[str, Any]:
     """One raw LLM turn against the running ``messages`` history, via the
     existing OpenAI-tool-calling bridge (``dana.core.model_provider.
@@ -8612,7 +8634,7 @@ async def _call_llm_once(
         deduped_messages,
         count_tokens=_count_tokens,
         budget_tokens=_TOTAL_PROMPT_TOKEN_BUDGET,
-        reserved_tokens=_TOOL_FILL_TARGET + overlay_tokens,
+        reserved_tokens=(MINIMAL_TOOL_TOKEN_BUDGET if minimal_profile else _TOOL_FILL_TARGET) + overlay_tokens,
     )
     if state_overlay:
         pruned_messages = [*pruned_messages, {"role": "system", "content": state_overlay}]
@@ -8636,7 +8658,11 @@ async def _call_llm_once(
     # own raw text mentions "box") would otherwise get unioned straight into
     # `tool_ids` via `force_include`, defeating the whole point of
     # "the Planner cannot see a geometry tool at all."
-    if hard_restrict_to is not None:
+    if minimal_profile and hard_restrict_to is not None:
+        # RC3: the profile's own compact schemas (tool_profiles), built from
+        # the real ones; dispatch still validates against the full ToolSpec.
+        tools = minimal_tool_schemas(_capped_tools_schema(hard_restrict_to, frozenset(), "", hidden_tool_ids=hidden_tool_ids))
+    elif hard_restrict_to is not None:
         tools = _llm_tools_schema(active_plugins, hidden_tool_ids=hidden_tool_ids, hard_restrict_to=hard_restrict_to)
         if task_tool_ids:
             tools = _fit_task_tools_to_budget(
@@ -9300,7 +9326,13 @@ async def next_react_turn(
     freecad_domain_active = effective_plugins is not None and bool(
         effective_plugins & {"freecad", "freecad_essential", "freecad_full"}
     )
-    if freecad_domain_active:
+    # RC3 minimal tool profile (dana.core.tool_profiles): one fixed set of
+    # single-part CAD tools on every call, no planning phase. Small local
+    # models looped on plan management, discovery and assembly tools.
+    minimal_profile = freecad_domain_active and minimal_profile_active()
+    if minimal_profile:
+        hard_restrict_to = minimal_profile_tool_ids(session_id)
+    elif freecad_domain_active:
         if not _get_has_plan(session_id):
             # PLANNING: no geometry tool is even offered -- see _llm_tools_
             # schema's hard_restrict_to docstring for why this is a hard
@@ -9393,6 +9425,7 @@ async def next_react_turn(
             is_planning_phase=is_planning_phase,
             state_overlay=_format_object_registry_overlay(session_id),
             on_delta=on_delta,
+            minimal_profile=minimal_profile,
         )
     except StreamAborted:
         # abort_turn interrupted the stream; the caller sees the abort flag
@@ -9624,6 +9657,7 @@ async def next_react_turn(
             provider_override=provider_override,
             is_planning_phase=is_planning_phase,
             session_id=session_id,
+            minimal_profile=minimal_profile,
         )
         if retry_call is None:
             # Honest Error Handler: `result` (the ORIGINAL, pre-retry
@@ -9707,6 +9741,7 @@ async def _retry_after_unknown_tool_id(
     provider_override: str | None = None,
     is_planning_phase: bool = False,
     session_id: str | None = None,
+    minimal_profile: bool = False,
 ) -> "ToolCall | None":
     """Exactly one corrective retry for ``next_react_turn`` when the model
     names a tool_id that isn't dispatchable — nudges with the precise
@@ -9765,6 +9800,7 @@ async def _retry_after_unknown_tool_id(
             provider_override=provider_override,
             is_planning_phase=is_planning_phase,
             state_overlay=_format_object_registry_overlay(session_id),
+            minimal_profile=minimal_profile,
         )
     except Exception:  # noqa: BLE001 — the retry itself is best-effort, never worth failing the turn over
         return None
@@ -10177,7 +10213,9 @@ def dispatch_tool_call(
             reason = "Execution blocked: Strict DAG enforcement active. You must use granular CAD nodes."
             return ToolResult(call.tool_id, False, {"ok": False, **digest_error(call.tool_id, reason)}, reason, 0)
 
-    if call.tool_id in _RESTRICTED_GEOMETRY_TOOLS and not _get_has_plan():
+    # RC3: the minimal tool profile has no planning step (create_plan is not
+    # offered), so there is no plan to require; every other gate below runs.
+    if call.tool_id in _RESTRICTED_GEOMETRY_TOOLS and not _get_has_plan() and not minimal_profile_active():
         reason = (
             "Execution blocked. You MUST call 'create_plan' to explicitly outline your "
             "step-by-step topological sequence, boolean strategy, and object naming "

@@ -305,8 +305,21 @@ _ROUTING = {"fleet": [
 
 def _ns(**kw: Any) -> argparse.Namespace:
     base = {"provider": "openrouter", "model": None, "allow_paid": False, "base_url": live_check.DEFAULT_LOCAL_URL,
-            "num_ctx": 8192}
+            "num_ctx": 8192, "tool_profile": "auto"}
     return argparse.Namespace(**{**base, **kw})
+
+
+def test_the_tool_profile_is_minimal_on_the_local_lane_unless_chosen() -> None:
+    """RC3: --tool-profile auto leaves the choice to routing (allow_cloud:
+    false makes it minimal); an explicit profile is pinned by environment."""
+    local = _ns(provider="local", model="qwen2.5-coder:7b")
+    assert live_check.resolved_tool_profile(local) == "minimal"
+    assert "DANA_TOOL_PROFILE" not in live_check.provider_settings(local, _ROUTING)["env"]
+    assert live_check.resolved_tool_profile(_ns()) == "full"
+    pinned = _ns(provider="local", model="qwen2.5-coder:7b", tool_profile="full")
+    assert live_check.resolved_tool_profile(pinned) == "full"
+    assert live_check.provider_settings(pinned, _ROUTING)["env"]["DANA_TOOL_PROFILE"] == "full"
+    assert live_check.parse_args(["--case", "t1_mounting_plate", "--tool-profile", "minimal"]).tool_profile == "minimal"
 
 
 def test_provider_settings_default_to_the_free_fleet_model() -> None:

@@ -91,6 +91,7 @@ from dana.core.model_provider import (  # noqa: E402
 from dana.plugins.planning.task_board import create_plan as _tb_create_plan  # noqa: E402
 from dana.plugins.planning.task_board import get_active_plan as _tb_get_active_plan  # noqa: E402
 from dana.core.routing_config import cloud_allowed  # noqa: E402
+from dana.core.tool_profiles import minimal_profile_active  # noqa: E402
 from dana.core.react_dispatch import (  # noqa: E402
     set_live_cad_state,
     TOOL_HANDLERS,
@@ -3292,6 +3293,15 @@ async def _start_user_turn(
     _spawn_turn(session, lambda: _process_user_text(websocket, session, user_text, attachments=attachments))
 
 
+def _should_seed_plan(user_text: str, session_id: str) -> bool:
+    """Whether this turn auto-seeds a plan (see _process_user_text): a
+    multi-step request into an idle planner slot. Never under the minimal
+    tool profile (RC3), which has no planning step."""
+    if minimal_profile_active():
+        return False
+    return _looks_multi_step(user_text) and not _tb_get_active_plan(session_id=session_id).get("tasks")
+
+
 async def _process_user_text(
     websocket: WebSocket, session: dict[str, Any], user_text: str, attachments: list[str] | None = None
 ) -> None:
@@ -3371,7 +3381,7 @@ async def _process_user_text(
     # this code's own clarity, since the real value is already a plain
     # local variable right here.
     this_session_id = session["session_id"]
-    if _looks_multi_step(user_text) and not _tb_get_active_plan(session_id=this_session_id).get("tasks"):
+    if _should_seed_plan(user_text, this_session_id):
         plan_result = _tb_create_plan(
             objective=user_text, tasks=_split_into_steps(user_text), auto_seeded=True, session_id=this_session_id
         )

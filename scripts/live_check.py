@@ -79,6 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"local server root, without /v1 (default {DEFAULT_LOCAL_URL})")
     model.add_argument("--num-ctx", type=int, default=8192, help="local context window (default 8192, the 8 GB target)")
     model.add_argument("--allow-paid", action="store_true", help="allow an OpenRouter model that is not ':free'")
+    model.add_argument("--tool-profile", choices=("auto", "full", "minimal"), default="auto",
+                       help="CAD tool profile (dana.core.tool_profiles): auto = minimal for --provider local, "
+                            "full otherwise")
     run = parser.add_argument_group("run")
     run.add_argument("--repeat", type=int, default=1, help="run each case N times (success rates)")
     run.add_argument("--turn-timeout", type=float, default=600.0, help="seconds before a turn is aborted (default 600)")
@@ -130,9 +133,25 @@ def default_free_model(routing: dict[str, Any] | None) -> str | None:
     return None
 
 
+def resolved_tool_profile(args: argparse.Namespace) -> str:
+    """The tool profile a run uses: --tool-profile, or under ``auto`` the
+    routing default (tool_profiles.resolve_tool_profile): minimal on the
+    local lane, which forbids cloud, full on OpenRouter."""
+    if args.tool_profile != "auto":
+        return args.tool_profile
+    return "minimal" if args.provider == "local" else "full"
+
+
 def provider_settings(args: argparse.Namespace, routing: dict[str, Any] | None) -> dict[str, Any]:
     """Environment overrides and the one-entry routing config for the model
     under test. Pure: applies nothing."""
+    settings = _provider_settings(args, routing)
+    if getattr(args, "tool_profile", "auto") != "auto":
+        settings["env"]["DANA_TOOL_PROFILE"] = args.tool_profile
+    return settings
+
+
+def _provider_settings(args: argparse.Namespace, routing: dict[str, Any] | None) -> dict[str, Any]:
     if args.provider == "local":
         model = args.model
         env = {
@@ -517,7 +536,8 @@ def main(argv: list[str] | None = None) -> int:
             "settings": {"repeat": args.repeat, "engine": args.engine, "turn_timeout_s": args.turn_timeout,
                          "freecad_readback": bool(freecadcmd),
                          "max_react_iterations": server._MAX_REACT_ITERATIONS, "num_ctx": args.num_ctx
-                         if settings["provider"] == "local" else None},
+                         if settings["provider"] == "local" else None,
+                         "tool_profile": resolved_tool_profile(args)},
         }
         if resumes:
             info["resumes"] = resumes
