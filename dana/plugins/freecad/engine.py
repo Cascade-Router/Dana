@@ -185,6 +185,17 @@ _SCRIPT_EXCEPTION_MARKER = f"{_OK_MARKER}_SCRIPT_EXCEPTION"
 
 _FREECAD_INTERNAL_EXCEPTION_BANNER = "Exception while processing file"
 
+_BANNER_RE = re.compile(re.escape(_FREECAD_INTERNAL_EXCEPTION_BANNER) + r": .*?\.py \[(.*)\]", re.DOTALL)
+
+
+def _script_exception_text(error: str | None) -> str:
+    """The script's own exception message out of FreeCADCmd's
+    "Exception while processing file: <temp dir>/tmpXXXX.py [<message>]"
+    banner, or ``error`` unchanged. RC4: the banner's temp path took ~95 of
+    the digest's characters, and a face feature's frame hint was cut off."""
+    match = _BANNER_RE.search(error or "")
+    return match.group(1).strip() if match else (error or "")
+
 _OUTPUT_DIR = DANA_WORKSPACE / "freecad_output"
 
 _EXPORT_DIR = DANA_WORKSPACE / "exports"
@@ -4691,6 +4702,7 @@ def create_feature_on_face(
     name: str | None = None,
     countersink_diameter: float | None = None,
     positions: Any = None,
+    origin: str | None = None,
 ) -> str:
     """Adds or cuts a circle/rectangle feature directly on a named face
     (top/bottom/front/back/left/right) of an existing object in the shared
@@ -4732,6 +4744,8 @@ def create_feature_on_face(
     }
     if countersink_diameter:
         dims["countersink_diameter"] = float(countersink_diameter)
+    if origin not in (None, "", "center", "centre"):
+        dims["origin"] = str(origin).strip().lower()
     if is_dry_run_enabled():
         return _dry_run_result(
             "create_feature_on_face",
@@ -4745,7 +4759,7 @@ def create_feature_on_face(
             "create_freecad_feature_on_face",
             object_name=object_name, face=face, shape=shape, u=u, v=v, extent=extent, operation=operation,
             radius=radius, width=width, length=length, name=name,
-            countersink_diameter=countersink_diameter, positions=positions,
+            countersink_diameter=countersink_diameter, positions=positions, origin=origin,
         )
     except ValueError as exc:
         return _error(f"create_feature_on_face: {exc}")
@@ -4756,7 +4770,7 @@ def create_feature_on_face(
     dims["u"] = steps[0]["u"]
     dims["v"] = steps[0]["v"]
     if not result["ok"]:
-        return _error(f"create_feature_on_face failed: {result['error']}")
+        return _error(f"create_feature_on_face failed: {_script_exception_text(result['error'])}")
     return _ok(
         name=result.get("resolved_name") or steps[-1]["name"],
         type=steps[-1]["feature_type"],

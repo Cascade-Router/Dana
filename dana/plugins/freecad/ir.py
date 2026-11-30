@@ -1109,13 +1109,84 @@ def face_feature_centres(positions: Any) -> list[list[float]] | None:
     return centres
 
 
+# RC4: where (u, v) are measured from on a face. "center" (the default since
+# Phase 7) puts (0, 0) at the face's middle; "corner" at its minimum (u, v)
+# corner, so u runs over [0, W] and v over [0, H] (on the top face: the
+# plate's own x, y when its box sits at the origin, the way Dana places
+# boxes). The conversion u - W/2, v - H/2 happens at run time against the
+# target's real bounding box (the face_profile template, and the mock), so
+# no model ever does the arithmetic and a rebuild that resizes the part keeps
+# a corner-referenced hole at its distance from the corner.
+_FACE_ORIGIN_ALIASES = {"center": "center", "centre": "center", "corner": "corner"}
+
+
+def face_origin(value: Any) -> str:
+    """``"center"`` or ``"corner"`` for an ``origin`` argument (None and ""
+    mean the default, "centre" is accepted); raises ValueError otherwise."""
+    key = str(value or "center").strip().lower()
+    if key not in _FACE_ORIGIN_ALIASES:
+        raise ValueError(f"origin must be 'center' or 'corner', not {value!r}")
+    return _FACE_ORIGIN_ALIASES[key]
+
+
+def _fmt_mm(value: float) -> str:
+    """A coordinate for an error message: no float noise, never "-0"."""
+    return "%g" % (round(float(value), 6) + 0.0)
+
+
+def face_frame_hint(
+    given: list[list[float]] | list[tuple[float, float]],
+    half_u: float,
+    half_v: float,
+    origin: str,
+    *,
+    listed: bool,
+    tol: float = 0.01,
+) -> str:
+    """The frame hint a refused face feature carries (RC4), or "".
+
+    ``given`` are the centres exactly as the call gave them, in ``origin``'s
+    frame, on a face 2*half_u x 2*half_v mm. When every one of them would lie
+    strictly inside the face if read in the OTHER frame, the hint says so and
+    gives the same holes converted to the call's own frame. RC3's local 7b
+    gave corner-referenced centres 15 times ((8, 52) on a 100 x 60 plate);
+    the refusal told it (u, v) were from the centre and it never converted.
+    ``listed`` says whether the call used positions (the fix is then shown as
+    positions=[[...]], else as u=..., v=...). The FreeCAD template
+    (_face_profile_step.py.jinja2) builds the identical text; a real-FreeCAD
+    test holds the two together."""
+    width, height = 2.0 * half_u, 2.0 * half_v
+    if origin == "corner":
+        # Read as centre-referenced instead.
+        fits = all(abs(gu) < half_u - tol and abs(gv) < half_v - tol for gu, gv in given)
+        converted = [(gu + half_u, gv + half_v) for gu, gv in given]
+    else:
+        fits = all(tol < gu < width - tol and tol < gv < height - tol for gu, gv in given)
+        converted = [(gu - half_u, gv - half_v) for gu, gv in given]
+    if not fits:
+        return ""
+    if listed:
+        values = "positions=[" + ", ".join(f"[{_fmt_mm(a)}, {_fmt_mm(b)}]" for a, b in converted) + "]"
+    else:
+        values = f"u={_fmt_mm(converted[0][0])}, v={_fmt_mm(converted[0][1])}"
+    if origin == "corner":
+        return (
+            " These numbers look centre-referenced: either drop origin='corner' (the default 'center' "
+            f"takes these exact values), or use the corner values {values}."
+        )
+    return (
+        " These numbers look corner-referenced: either pass origin='corner' with these exact values, "
+        f"or use the centred values {values}."
+    )
+
+
 def _feature_on_face_composite(
     *,
     object_name: str,
     face: str,
     shape: str,
-    u: float,
-    v: float,
+    u: float | None = None,
+    v: float | None = None,
     extent: float,
     operation: str,
     radius: float | None = None,
@@ -1124,6 +1195,7 @@ def _feature_on_face_composite(
     name: str | None = None,
     countersink_diameter: float | None = None,
     positions: Any = None,
+    origin: str | None = None,
 ) -> list[dict[str, Any]]:
     """``resolve_composite`` for ``create_freecad_feature_on_face``. Parameter
     mapping from the LLM's own top-level arguments to each child step's
@@ -1163,6 +1235,17 @@ def _feature_on_face_composite(
             raise ValueError("countersink_diameter applies only to shape='circle', operation='cut'")
         if countersink <= 2 * float(radius):
             raise ValueError("countersink_diameter must exceed the hole's diameter (2 x radius)")
+    origin_key = face_origin(origin)
+    centres = face_feature_centres(positions)
+    # With positions, u and v are ignored and default to the first centre
+    # (RC3: the live call omits them, and a record without them must still
+    # replay; before RC4 a positions-only hole made every later rebuild
+    # "unsupported", so turn 2 could not edit the part at all).
+    if u is None or v is None:
+        if not centres:
+            raise ValueError("needs u, v (or positions=[[u, v], ...])")
+        u = centres[0][0] if u is None else u
+        v = centres[0][1] if v is None else v
 
     # Bare LOCAL label — unroll_composite namespaces it (and every reference
     # to it) through a fresh per-invocation scope before this ever reaches
@@ -1182,9 +1265,11 @@ def _feature_on_face_composite(
         # A 90° cone at the hole's mouth (circle cuts only); None = plain hole.
         "countersink_diameter": countersink,
         # Every centre of this one call (a bolt pattern), or None for (u, v) alone.
-        "centres": face_feature_centres(positions),
+        "centres": centres,
         "u": float(u),
         "v": float(v),
+        # The frame u, v and centres are given in; converted at run time.
+        "origin": origin_key,
         "extent": extent_f,
         "normal": normal,
         "u_axis": u_axis,

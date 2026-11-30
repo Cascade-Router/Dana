@@ -516,7 +516,7 @@ def complete_ollama_native_with_tools(
     model: str,
     tools: list[dict[str, Any]] | None = None,
     num_predict: int = 512,
-    num_ctx: int = 32768,
+    num_ctx: int = 8192,
     num_gpu: int | None = None,
     temperature: float = 0.1,
     timeout: float = 600.0,

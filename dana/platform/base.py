@@ -701,6 +701,7 @@ class BaseCADEngine(ABC):
         name: str | None = None,
         countersink_diameter: float | None = None,
         positions: Any = None,
+        origin: str | None = None,
     ) -> dict[str, Any]:
         """Add or cut a circle/rectangle feature directly on a named face
         (``"top"``/``"bottom"``/``"front"``/``"back"``/``"left"``/
@@ -718,7 +719,9 @@ class BaseCADEngine(ABC):
         ``countersink_diameter`` (circle cuts only) adds a 90° countersink
         of that diameter at the hole's mouth. ``positions`` ([[u, v], ...])
         repeats the same profile at more centres in the same call: one
-        boolean, one result."""
+        boolean, one result. ``origin`` is ``"center"`` (default: (u, v)
+        from the face centre) or ``"corner"`` ((u, v) from the face's
+        minimum corner, converted by the driver against the real bounds)."""
 
     @abstractmethod
     def delete_objects(self, object_names: list[str]) -> dict[str, Any]:

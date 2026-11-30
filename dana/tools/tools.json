@@ -1407,19 +1407,19 @@
           "name": "u",
           "type": "number",
           "required": false,
-          "description_en": "Feature centre along the face's horizontal axis, in mm from the face centre (0, 0 = face centre)."
+          "description_en": "Centre on the face's horizontal axis: mm from the face centre, or from its minimum corner if origin=corner."
         },
         {
           "name": "v",
           "type": "number",
           "required": false,
-          "description_en": "Feature centre along the face's vertical axis, in mm from the face centre (0, 0 = face centre)."
+          "description_en": "Centre on the face's vertical axis, mm."
         },
         {
           "name": "extent",
           "type": "number",
           "required": true,
-          "description_en": "How far the feature extends, in mm: cut depth into the object (operation='cut') or boss height above the face (operation='add')."
+          "description_en": "mm: cut depth into the object (cut), or boss height above the face (add)."
         },
         {
           "name": "operation",
@@ -1455,6 +1455,16 @@
           "items_type": "array",
           "required": false,
           "description_en": "Every [u, v] centre for one call, e.g. [[-42, -22], [42, 22]]; u, v then ignored."
+        },
+        {
+          "name": "origin",
+          "type": "string",
+          "required": false,
+          "enum": [
+            "center",
+            "corner"
+          ],
+          "description_en": "Frame of u, v."
         },
         {
           "name": "countersink_diameter",

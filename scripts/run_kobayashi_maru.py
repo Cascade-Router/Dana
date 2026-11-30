@@ -34,12 +34,19 @@ Without either, FreeCAD is used when FreeCADCmd is found, else the mock.
 Runs in a scratch workspace (``scripts/scratch_workspace.py``): the
 gauntlet's chats, documents and exports never reach the user's real ones.
 
+The ReAct model is scripted, but the loop's own background helpers (the
+context distiller after each turn) still call local Ollama. ``--num-ctx``
+(default ``DANA_OLLAMA_NUM_CTX``, else 8,192) caps the context every such
+call requests: RC4 found the distiller loading qwen2.5-coder:14b at 32,768
+tokens here, 12.8 GB on an 8 GB GPU.
+
 Exit 0 when 5/5 scenarios survive.
 """
 
 from __future__ import annotations
 
 import base64
+import os
 import sys
 import tempfile
 import traceback
@@ -383,6 +390,29 @@ SCENARIOS: list[tuple[str, Callable[[TestClient], tuple[bool, str]]]] = [
 ]
 
 
+# The context a local Ollama call may request during the gauntlet; fits one
+# 7b/14b model on an 8 GB GPU (dana.core.model_provider.ollama_num_ctx).
+SAFE_NUM_CTX = 8192
+
+
+def default_num_ctx() -> int:
+    """``DANA_OLLAMA_NUM_CTX`` when it is a positive integer, else 8,192."""
+    try:
+        value = int((os.environ.get("DANA_OLLAMA_NUM_CTX") or "").strip())
+    except ValueError:
+        return SAFE_NUM_CTX
+    return value if value > 0 else SAFE_NUM_CTX
+
+
+def apply_num_ctx(num_ctx: int) -> int:
+    """Pins every local Ollama call of this process to ``num_ctx``
+    (``DANA_OLLAMA_NUM_CTX``, read on each call; ``.env`` does not set it)."""
+    if num_ctx <= 0:
+        raise ValueError(f"--num-ctx must be positive, got {num_ctx}")
+    os.environ["DANA_OLLAMA_NUM_CTX"] = str(num_ctx)
+    return num_ctx
+
+
 def resolve_engine_mode(mock: bool, freecad: bool) -> str:
     """"mock" or "freecad": an explicit flag wins, else FreeCAD when
     FreeCADCmd is found."""
@@ -438,9 +468,11 @@ def run_gauntlet(engine_mode: str) -> list[tuple[str, bool, str]]:
     return rows
 
 
-def main(engine_mode: str) -> int:
+def main(engine_mode: str, num_ctx: int = SAFE_NUM_CTX) -> int:
+    apply_num_ctx(num_ctx)
     print("=" * 78)
     print(f" KOBAYASHI MARU GAUNTLET — Dana ReAct Integration Evaluation ({engine_mode} engine)")
+    print(f" local Ollama calls capped at num_ctx={num_ctx}")
     print("=" * 78)
     rows = run_gauntlet(engine_mode)
     for i, (name, passed, detail) in enumerate(rows, start=1):
@@ -464,9 +496,11 @@ if __name__ == "__main__":
     engine = parser.add_mutually_exclusive_group()
     engine.add_argument("--mock", action="store_true", help="run on the trimesh mock engine")
     engine.add_argument("--freecad", action="store_true", help="run on real FreeCAD (needs FreeCADCmd)")
+    parser.add_argument("--num-ctx", type=int, default=default_num_ctx(),
+                        help="context size for any local Ollama call (default: DANA_OLLAMA_NUM_CTX or 8192)")
     scratch_workspace.add_arguments(parser, session_id=False)
     args = parser.parse_args()
     mode = resolve_engine_mode(args.mock, args.freecad)
     with scratch_workspace.scratch_workspace("kobayashi-maru", keep=args.keep_artifacts):
-        code = main(mode)
+        code = main(mode, args.num_ctx)
     raise SystemExit(code)

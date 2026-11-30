@@ -2743,14 +2743,16 @@ class MockFreeCADEngine(BaseCADEngine):
         name: str | None = None,
         countersink_diameter: float | None = None,
         positions: Any = None,
+        origin: str | None = None,
     ) -> dict[str, Any]:
         import numpy as np
         import trimesh
 
-        from dana.plugins.freecad.ir import face_feature_centres
+        from dana.plugins.freecad.ir import face_feature_centres, face_frame_hint, face_origin
 
         try:
             listed_centres = face_feature_centres(positions)
+            origin_key = face_origin(origin)
         except ValueError as exc:
             return {"ok": False, "error": f"create_feature_on_face: {exc}"}
 
@@ -2797,21 +2799,34 @@ class MockFreeCADEngine(BaseCADEngine):
         normal = np.array(_MOCK_FACE_NORMAL[face_key])
         u_axis = np.array(_MOCK_FACE_U_AXIS[face_key])
         v_axis = np.array(_MOCK_FACE_V_AXIS[face_key])
-        centres = [(c[0], c[1]) for c in listed_centres] if listed_centres else [(float(u), float(v))]
+        given = [(c[0], c[1]) for c in listed_centres] if listed_centres else [(float(u), float(v))]
         half_u = abs(float(np.dot(u_axis, hi - lo))) / 2.0
         half_v = abs(float(np.dot(v_axis, hi - lo))) / 2.0
+        # RC4: origin='corner' (u, v) are from the face's minimum corner;
+        # converted here against the real bounds, as the FreeCAD template does.
+        if origin_key == "corner":
+            centres = [(gu - half_u, gv - half_v) for gu, gv in given]
+        else:
+            centres = list(given)
+        frame_hint = face_frame_hint(given, half_u, half_v, origin_key, listed=bool(listed_centres),
+                                     tol=FACE_EDGE_TOL)
         # The FreeCAD template's rule (Phase 17/18): a centre on the edge or
         # corner (within FACE_EDGE_TOL) is refused like one beyond it.
-        off_face = [(cu, cv) for cu, cv in centres
-                    if abs(cu) >= half_u - FACE_EDGE_TOL or abs(cv) >= half_v - FACE_EDGE_TOL]
+        off_face = [(g, c) for g, c in zip(given, centres)
+                    if abs(c[0]) >= half_u - FACE_EDGE_TOL or abs(c[1]) >= half_v - FACE_EDGE_TOL]
         if off_face:
-            cu, cv = off_face[0]
+            (gu, gv), (cu, cv) = off_face[0]
             where = "off" if abs(cu) > half_u + 1e-6 or abs(cv) > half_v + 1e-6 else "on the edge of"
+            if origin_key == "corner":
+                frame = (f"With origin='corner', (u, v) are measured from the face's minimum corner: an interior "
+                         f"centre needs u in (0, {2 * half_u:g}) and v in (0, {2 * half_v:g}).")
+            else:
+                frame = (f"(u, v) are measured from the face CENTRE, not a corner: (0, 0) is the middle of the face, "
+                         f"and an interior centre needs u in ({-half_u:g}, {half_u:g}) and v in "
+                         f"({-half_v:g}, {half_v:g}).")
             return {"ok": False, "error": (
-                f"create_feature_on_face: centre (u, v) = ({cu:g}, {cv:g}) is {where} the {face_key} face of "
-                f"'{object_name}' ({2 * half_u:g} x {2 * half_v:g} mm). (u, v) are measured from the face CENTRE, "
-                f"not a corner: (0, 0) is the middle of the face, and an interior centre needs u in "
-                f"({-half_u:g}, {half_u:g}) and v in ({-half_v:g}, {half_v:g})."
+                f"create_feature_on_face: centre (u, v) = ({gu:g}, {gv:g}) is {where} the {face_key} face of "
+                f"'{object_name}' ({2 * half_u:g} x {2 * half_v:g} mm). {frame}{frame_hint}"
             )}
         centre_points = [face_origin + u_axis * cu + v_axis * cv for cu, cv in centres]
 
@@ -2859,7 +2874,8 @@ class MockFreeCADEngine(BaseCADEngine):
             engine_note = _MOCK_NOTE_CAD
             if op == "cut" and abs(float(base_mesh.volume)) - abs(float(result_mesh.volume)) <= 1e-6:
                 return {"ok": False, "error": missed_cut_error(
-                    "create_feature_on_face", object_name, "the feature", _bbox(base_mesh), _bbox(tool_mesh))}
+                    "create_feature_on_face", object_name, "the feature", _bbox(base_mesh), _bbox(tool_mesh))
+                    + frame_hint}
         except BaseException:  # noqa: BLE001 — boolean engine unavailable in this container
             result_mesh = base_mesh
             engine_note = f"{_MOCK_NOTE_CAD}; boolean engine unavailable, returned base unmodified"
@@ -2877,6 +2893,7 @@ class MockFreeCADEngine(BaseCADEngine):
             "dimensions": {
                 "face": face_key, "shape": shape_key, "u": float(u), "v": float(v),
                 "extent": float(extent), "operation": op,
+                **({"origin": "corner"} if origin_key == "corner" else {}),
             },
             "path": str(out_path),
             "gui_shown": False,

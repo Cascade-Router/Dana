@@ -20,7 +20,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-_RAW_ERROR_MAX_CHARS = 400
+# RC4: 600, up from 400. A face feature's off-face refusal plus its frame
+# hint (the same holes converted, e.g. a 4-hole positions list) runs to
+# ~420 characters, and the cut fell inside the list the model needed.
+_RAW_ERROR_MAX_CHARS = 600
 
 
 @dataclass(frozen=True)

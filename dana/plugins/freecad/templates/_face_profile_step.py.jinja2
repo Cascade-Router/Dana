@@ -16,26 +16,62 @@ _origin_{{ step.index }} = App.Vector({{ step.origin_expr[0] }}, {{ step.origin_
 _normal_{{ step.index }} = App.Vector{{ step.normal|pyrepr }}
 _u_axis_{{ step.index }} = App.Vector{{ step.u_axis|pyrepr }}
 _v_axis_{{ step.index }} = App.Vector{{ step.v_axis|pyrepr }}
-_center_{{ step.index }} = _origin_{{ step.index }} + _u_axis_{{ step.index }} * {{ (step.centres or [[step.u, step.v]])|pyrepr }}[0][0] + _v_axis_{{ step.index }} * {{ (step.centres or [[step.u, step.v]])|pyrepr }}[0][1]
 {# Every centre must lie strictly inside the face: (u, v) are mm from its
    centre, and live models sent corner-based values (Phase 14: off the face;
    Phase 17: exactly on the edge or corner, e.g. (25, 10) on a 50 x 20
    face, which cut a quarter pocket three times). A centre within
-   FACE_EDGE_TOL of the boundary is refused like one beyond it. #}
+   FACE_EDGE_TOL of the boundary is refused like one beyond it.
+   RC4: origin='corner' gives (u, v) from the face's minimum corner and is
+   converted here, against the real bounding box, to (u - W/2, v - H/2).
+   A refusal whose numbers fit the face in the other frame says so and
+   gives them converted (ir.face_frame_hint builds the same text). #}
 _half_u_{{ step.index }} = abs(_u_axis_{{ step.index }}.x * bb.XLength + _u_axis_{{ step.index }}.y * bb.YLength + _u_axis_{{ step.index }}.z * bb.ZLength) / 2.0
 _half_v_{{ step.index }} = abs(_v_axis_{{ step.index }}.x * bb.XLength + _v_axis_{{ step.index }}.y * bb.YLength + _v_axis_{{ step.index }}.z * bb.ZLength) / 2.0
-for _cu, _cv in {{ (step.centres or [[step.u, step.v]])|pyrepr }}:
+_given_{{ step.index }} = {{ (step.centres or [[step.u, step.v]])|pyrepr }}
+def _fmt_mm(_x):
+    return "%g" % (round(float(_x), 6) + 0.0)
+{% if step.origin == "corner" %}
+_centres_{{ step.index }} = [[_gu - _half_u_{{ step.index }}, _gv - _half_v_{{ step.index }}] for _gu, _gv in _given_{{ step.index }}]
+_fits_{{ step.index }} = all(abs(_gu) < _half_u_{{ step.index }} - 0.01 and abs(_gv) < _half_v_{{ step.index }} - 0.01 for _gu, _gv in _given_{{ step.index }})
+_alt_{{ step.index }} = [(_gu + _half_u_{{ step.index }}, _gv + _half_v_{{ step.index }}) for _gu, _gv in _given_{{ step.index }}]
+{% else %}
+_centres_{{ step.index }} = [[_gu, _gv] for _gu, _gv in _given_{{ step.index }}]
+_fits_{{ step.index }} = all(0.01 < _gu < 2 * _half_u_{{ step.index }} - 0.01 and 0.01 < _gv < 2 * _half_v_{{ step.index }} - 0.01 for _gu, _gv in _given_{{ step.index }})
+_alt_{{ step.index }} = [(_gu - _half_u_{{ step.index }}, _gv - _half_v_{{ step.index }}) for _gu, _gv in _given_{{ step.index }}]
+{% endif %}
+_dana_face_hint = ""
+if _fits_{{ step.index }}:
+{% if step.centres %}
+    _values_{{ step.index }} = "positions=[" + ", ".join("[%s, %s]" % (_fmt_mm(_a), _fmt_mm(_b)) for _a, _b in _alt_{{ step.index }}) + "]"
+{% else %}
+    _values_{{ step.index }} = "u=%s, v=%s" % (_fmt_mm(_alt_{{ step.index }}[0][0]), _fmt_mm(_alt_{{ step.index }}[0][1]))
+{% endif %}
+{% if step.origin == "corner" %}
+    _dana_face_hint = (" These numbers look centre-referenced: either drop origin='corner' (the default 'center' "
+                       "takes these exact values), or use the corner values " + _values_{{ step.index }} + ".")
+{% else %}
+    _dana_face_hint = (" These numbers look corner-referenced: either pass origin='corner' with these exact values, "
+                       "or use the centred values " + _values_{{ step.index }} + ".")
+{% endif %}
+_center_{{ step.index }} = _origin_{{ step.index }} + _u_axis_{{ step.index }} * _centres_{{ step.index }}[0][0] + _v_axis_{{ step.index }} * _centres_{{ step.index }}[0][1]
+for (_gu, _gv), (_cu, _cv) in zip(_given_{{ step.index }}, _centres_{{ step.index }}):
     if abs(_cu) >= _half_u_{{ step.index }} - 0.01 or abs(_cv) >= _half_v_{{ step.index }} - 0.01:
         raise RuntimeError(
-            "centre (u, v) = (%g, %g) is %s the %s face of '%s' (%g x %g mm). (u, v) are measured from the face "
-            "CENTRE, not a corner: (0, 0) is the middle of the face, and an interior centre needs u in "
-            "(%g, %g) and v in (%g, %g)." % (
-                _cu, _cv,
+            "centre (u, v) = (%g, %g) is %s the %s face of '%s' (%g x %g mm). " % (
+                _gu, _gv,
                 "off" if abs(_cu) > _half_u_{{ step.index }} + 1e-6 or abs(_cv) > _half_v_{{ step.index }} + 1e-6
                 else "on the edge of",
                 {{ step.face|pyrepr }}, {{ step.object_name|pyrepr }},
-                2 * _half_u_{{ step.index }}, 2 * _half_v_{{ step.index }},
-                -_half_u_{{ step.index }}, _half_u_{{ step.index }}, -_half_v_{{ step.index }}, _half_v_{{ step.index }}))
+                2 * _half_u_{{ step.index }}, 2 * _half_v_{{ step.index }})
+{% if step.origin == "corner" %}
+            + "With origin='corner', (u, v) are measured from the face's minimum corner: an interior centre "
+            "needs u in (0, %g) and v in (0, %g)." % (2 * _half_u_{{ step.index }}, 2 * _half_v_{{ step.index }})
+{% else %}
+            + "(u, v) are measured from the face CENTRE, not a corner: (0, 0) is the middle of the face, and an "
+            "interior centre needs u in (%g, %g) and v in (%g, %g)." % (
+                -_half_u_{{ step.index }}, _half_u_{{ step.index }}, -_half_v_{{ step.index }}, _half_v_{{ step.index }})
+{% endif %}
+            + _dana_face_hint)
 {# The flat face that CONTAINS the feature point, not the face whose centre
    of mass is nearest it: for a hole 8 mm from a corner that was a side face,
    and FreeCAD refused every corner bolt pattern (found in Phase 14). #}
@@ -61,7 +97,6 @@ if not _on_face_{{ step.index }} and {{ (step.operation or "cut")|pyrepr }} != "
    bolt pattern is one boolean and one result name (Phase 14: a live model
    lost track of four sequential renames). positions, when given, is the
    complete list; otherwise the one centre is (u, v). #}
-_centres_{{ step.index }} = {{ (step.centres or [[step.u, step.v]])|pyrepr }}
 _tool_{{ step.index }} = None
 for _du, _dv in _centres_{{ step.index }}:
     _c = _origin_{{ step.index }} + _u_axis_{{ step.index }} * _du + _v_axis_{{ step.index }} * _dv

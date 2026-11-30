@@ -5714,6 +5714,17 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
         extra["countersink_diameter"] = countersink
     if args.get("positions") not in (None, "", []):
         extra["positions"] = args.get("positions")
+    # RC4: origin='corner' measures u, v from the face's minimum corner; the
+    # engine converts against the real face, so the model does no arithmetic.
+    origin = str(args.get("origin") or "center").strip().lower()
+    if origin not in ("center", "centre", "corner"):
+        return {
+            "ok": False,
+            "error": f"create_freecad_feature_on_face: origin must be 'center' (u, v from the face centre, the "
+            f"default) or 'corner' (u, v from the face's minimum corner), not {args.get('origin')!r}",
+        }
+    if origin == "corner":
+        extra["origin"] = "corner"
     return engine.create_feature_on_face(
         object_name,
         str(args.get("face") or ""),

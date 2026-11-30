@@ -169,4 +169,5 @@ def test_the_first_sentence_names_holes_and_the_schema_stays_lean() -> None:
     # 557 before Phase 13 (countersink_diameter paid for by shorter u/v text: 562); Phase 14's
     # positions (a whole bolt pattern in one call, the complete list of centres) and the countersink
     # radius hint add 59. Capped phases fill optional tools only to 1,850, so the turn budget holds.
+    # RC4's origin ("center" | "corner") is paid for by shorter u/v/extent text: 619.
     assert rd._count_tokens(json.dumps([schema])) <= 621

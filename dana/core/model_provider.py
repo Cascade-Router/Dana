@@ -687,20 +687,25 @@ class ModelProvider:
         num_predict: int,
         temperature: float,
     ) -> str:
-        """Plain-text local completion via Ollama's own OpenAI-compatible
-        ``/v1/chat/completions`` surface — the SAME ``complete_openai_with_tools``
-        bridge the tool-calling hot path already uses (just with no
-        ``tools=``), so this has no dependency on the legacy
-        ``dana.core.agent_loop`` stack's native ``/api/chat`` caller.
+        """Plain-text local completion via Ollama's native ``/api/chat`` with
+        ``num_ctx`` (``ollama_num_ctx``, 8,192 unless ``DANA_OLLAMA_NUM_CTX``
+        says otherwise), like every tool-calling local call since RC2.
+
+        RC4: this path used the OpenAI-compat ``/v1`` surface, which has no
+        context knob, so Ollama loaded the model at its own default. The
+        context distiller runs through here after every turn, and a
+        Kobayashi Maru run loaded qwen2.5-coder:14b at 32,768 tokens
+        (12.8 GB, half of it off an 8 GB GPU) and nearly took Ollama down.
         """
-        key, base, _, _, _ = self._resolve_openai_endpoint("ollama")
+        _key, base, _, _, _ = self._resolve_openai_endpoint("ollama")
         with llm_lock:
-            raw = complete_openai_with_tools(
+            raw = complete_ollama_native_with_tools(
                 messages,
-                api_key=key,
                 base_url=base,
                 model=self.local_model,
                 num_predict=num_predict,
+                num_ctx=ollama_num_ctx(),
+                num_gpu=ollama_num_gpu(),
                 temperature=temperature,
             )
         self.last_provider = "local"

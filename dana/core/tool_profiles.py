@@ -60,7 +60,10 @@ MINIMAL_TOOL_TOKEN_BUDGET = 1000
 _DESCRIPTIONS: dict[str, str] = {
     "create_freecad_box": "Box from its corner at placement: +length X, +width Y, +height Z.",
     "create_freecad_cylinder": "Cylinder along Z: placement_x/y is the axis, placement_z the base.",
-    "create_freecad_feature_on_face": "Hole, slot, countersink or boss on a solid's face; u, v in mm from the face centre.",
+    "create_freecad_feature_on_face": (
+        "Hole, slot, countersink or boss on a solid's face; u, v in mm from the face centre, "
+        "or from its corner with origin='corner'."
+    ),
     "perform_freecad_boolean": "Cut, union or intersect two solids.",
     "perform_freecad_edge_operation": "Fillet or chamfer all edges; do it last.",
     "update_cad_parameters": "Changes the built model's dimensions in place.",
@@ -87,6 +90,7 @@ _PARAMETERS: dict[str, dict[str, str | None]] = {
         "u": None,
         "v": None,
         "positions": "[[u, v], ...]",
+        "origin": None,
         "extent": "depth; thickness = through",
         "radius": None,
         "width": "along u",

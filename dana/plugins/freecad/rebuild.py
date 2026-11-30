@@ -134,7 +134,10 @@ def _label(step: dict[str, Any], field: str) -> str:
     if step["kind"] == "modify_parameter":
         return f"{step.get('target_object')}.{step.get('parameter_name')}"
     if step["kind"] == "face_profile":
-        return f"{step.get('object_name')} {step.get('face')} feature.{field}"
+        # RC4: a corner-origin feature's u, v are from the face's corner; the
+        # label (and so the turn-2 state block) says so.
+        frame = " from corner" if step.get("origin") == "corner" else ""
+        return f"{step.get('object_name')} {step.get('face')} feature{frame}.{field}"
     if step["kind"] == "edge_operation":
         noun = "radius" if "Fillet" in str(step.get("feature_type")) else "size"
         return f"{step.get('name')}.{noun}"
