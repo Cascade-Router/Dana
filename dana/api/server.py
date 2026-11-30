@@ -820,6 +820,12 @@ _REBUILD_GEOMETRY_TOOLS = _CAD_CREATE_TOOLS | frozenset(
     }
 )
 
+# A successful call to one of these is progress on a CAD request this turn
+# (RC3 raw-text-plan nudge): geometry, a parameter edit, a sketch build, an export.
+_CAD_PROGRESS_TOOLS = _REBUILD_GEOMETRY_TOOLS | frozenset(
+    {PARAMETER_EDIT_TOOL_ID, "build_part_from_sketch", "export_freecad_model"}
+)
+
 
 def _parameters_event(session: dict[str, Any]) -> dict[str, Any]:
     from dana.plugins.freecad.rebuild import parameter_table
@@ -1280,6 +1286,43 @@ _SEPARATE_BODIES_REPLY = re.compile(
     r"\bseparate\b.{0,40}\b(solids?|bod(y|ies)|parts?|pieces?|objects?)\b", re.IGNORECASE
 )
 _MAX_LOOSE_SOLID_NUDGES = 2
+
+# RC3 raw-text-plan nudge. A reply with no tool call that leaves this turn's
+# CAD request untouched (a described plan, an intention, a claim of "done")
+# is sent back with _PROSE_NUDGE, at most _MAX_PROSE_NUDGES times per turn;
+# the unacknowledged-failure override shares that cap. RC2's local models
+# ended turns on such replies, and the 7b answered a failed boolean with 19
+# prose replies in a row, each re-sent with the uncapped override, until the
+# 30-step limit.
+_MAX_PROSE_NUDGES = 2
+_CAD_DOMAINS = frozenset({"freecad", "freecad_essential", "freecad_full"})
+_CAD_WORK_REQUEST = re.compile(
+    r"\b(make|create|build|model|design|add|cut|drill|bore|put|change|set|move|resize|increase|decrease|"
+    r"reduce|enlarge|widen|narrow|shorten|lengthen|extend|fillet|chamfer|round|countersink|re-?space|shift|"
+    r"delete|remove|thicken|export)\b",
+    re.IGNORECASE,
+)
+_PROSE_NUDGE = (
+    "You replied with text, but no CAD tool call has succeeded this turn, so the part is not built or "
+    "changed yet. Do not describe a plan: call the next CAD tool now. If a dimension the part needs is "
+    "truly missing from the request, ask for it in one short question instead."
+)
+
+
+def _unfinished_cad_request(session: dict[str, Any], content: str) -> bool:
+    """RC3: ``content``, a reply with no tool call, leaves this turn's CAD
+    request untouched: the CAD domain is active, the user asked for CAD
+    work, no CAD tool call has succeeded this turn, and the reply is neither
+    a question for the user nor an admission that something failed or
+    cannot be done (those end the turn as before)."""
+    if session.get("turn_cad_progress"):
+        return False
+    if not (_effective_capabilities(session) & _CAD_DOMAINS):
+        return False
+    if not _CAD_WORK_REQUEST.search(str(session.get("turn_user_text") or "")):
+        return False
+    text = (content or "").strip()
+    return bool(text) and not text.endswith("?") and not _acknowledges_failure(text)
 
 
 def _loose_solids_report(session: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1957,6 +2000,8 @@ async def _execute_and_continue(
 
     if result.ok:
         _collapse_resolved_retry(messages, call.tool_id)
+        if call.tool_id in _CAD_PROGRESS_TOOLS:
+            session["turn_cad_progress"] = True  # RC3: see _unfinished_cad_request
 
     if call.tool_id == "load_capability" and result.ok:
         # Autonomous semantic routing: the domain _tool_load_capability just
@@ -2877,9 +2922,19 @@ async def _run_react_loop(
             )
             return
 
+        if (
+            last_failure is not None
+            and not _acknowledges_failure(content)
+            and not _asks_for_sketch_answers(last_failure, content)
+            and session.get("prose_nudges", 0) >= _MAX_PROSE_NUDGES
+        ):
+            # RC3: the override below is spent for this turn. The reply goes
+            # out with the failure stated, never as a silent success.
+            content = f"{content}\n\nNote: the last tool call ({last_failure[0]}) failed: {last_failure[1][:300]}"
         if last_failure is not None and not _acknowledges_failure(content) and not _asks_for_sketch_answers(
             last_failure, content
         ):
+            session["prose_nudges"] = session.get("prose_nudges", 0) + 1
             # Verification gate against hallucinated success: the LAST tool
             # actually dispatched failed (last_failure is threaded through
             # every _run_react_loop/_execute_and_continue recursion — see
@@ -2915,6 +2970,20 @@ async def _run_react_loop(
                 websocket, session, messages, loop_count + 1, last_failure=last_failure, last_call=last_call
             )
             return
+
+        if _unfinished_cad_request(session, content):
+            if session.get("prose_nudges", 0) < _MAX_PROSE_NUDGES:
+                # RC3 raw-text-plan nudge (see _MAX_PROSE_NUDGES).
+                session["prose_nudges"] = session.get("prose_nudges", 0) + 1
+                await _dag_complete(websocket, node_id, "error", {"final": True, "rejected": "no_tool_call"}, parse_ms)
+                telemetry.log_error(stage="prose_reply_nudged", iteration=loop_count + 1)
+                messages.append({"role": "assistant", "content": content})
+                messages.append({"role": "user", "content": _PROSE_NUDGE})
+                await _run_react_loop(
+                    websocket, session, messages, loop_count + 1, last_failure=last_failure, last_call=last_call
+                )
+                return
+            content = f"{content}\n\nNote: no CAD tool call succeeded this turn, so nothing was built or changed."
 
         loose = _loose_solids_report(session)
         if loose and session.get("loose_solid_nudges", 0) and _SEPARATE_BODIES_REPLY.search(content):
@@ -3362,6 +3431,9 @@ async def _process_user_text(
     # _MAX_LOOSE_SOLID_NUDGES times per turn.
     session["turn_user_text"] = user_text
     session["loose_solid_nudges"] = 0
+    # RC3 raw-text-plan nudge (_unfinished_cad_request): per-turn state.
+    session["prose_nudges"] = 0
+    session["turn_cad_progress"] = False
 
     # Pre-Seed Domain Capabilities (see _looks_cad_related above) — before
     # _effective_capabilities is read for this turn's system prompt/tool

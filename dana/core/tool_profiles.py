@@ -120,6 +120,13 @@ def minimal_profile_active() -> bool:
     return resolve_tool_profile() == "minimal"
 
 
+def shown_parameters(tool_id: str) -> tuple[str, ...] | None:
+    """The parameters the minimal profile shows for ``tool_id``, or None
+    when it is not one of the profile's tools."""
+    params = _PARAMETERS.get(tool_id)
+    return tuple(params) if params is not None else None
+
+
 def _compact_parameter(node: Any, description: str | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(node, dict):
@@ -188,4 +195,5 @@ __all__ = (
     "minimal_tool_schema",
     "minimal_tool_schemas",
     "resolve_tool_profile",
+    "shown_parameters",
 )

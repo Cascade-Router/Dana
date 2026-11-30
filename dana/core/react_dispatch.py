@@ -45,6 +45,7 @@ from dana.core.tool_profiles import (
     MINIMAL_TOOL_TOKEN_BUDGET,
     minimal_profile_active,
     minimal_tool_schemas,
+    shown_parameters,
 )
 from dana.core.tool_retrieval import narrow_tool_ids_by_query
 from dana.session_context import get_session_id
@@ -88,6 +89,7 @@ from dana.plugins.hardware.slicer import slice_stl_to_gcode as _hw_slice_stl_to_
 from dana.security.dry_run import is_dry_run_enabled
 from dana.tools.cad_vision import analyze_cad_blueprint, capture_cad_viewport
 from dana.tools.schema import (
+    call_signature,
     ToolCall,
     ToolParameterSpec,
     ToolSpec,
@@ -10199,7 +10201,11 @@ def dispatch_tool_call(
         )
         _schema_error = validate_tool_arguments(_tool_spec, _args_to_validate)
         if _schema_error is not None:
+            # RC3: the error, plus one line showing the call done right, so a
+            # small model corrects its very next call instead of guessing.
+            _schema_error = f"{_schema_error} {_repair_hint(_tool_spec)}"
             _payload: dict[str, Any] = {"ok": False, **digest_error(call.tool_id, _schema_error)}
+            _payload["suggestion"] = _repair_hint(_tool_spec)
             _unknown = unexpected_argument_names(_tool_spec, _args_to_validate)
             if _unknown:
                 # Read by the server's repeat breaker: the same invented key(s)
@@ -10353,6 +10359,11 @@ def dispatch_tool_call(
         if skill_traceback:
             payload["traceback"] = skill_traceback
         message = digested["reason"]
+        if _tool_spec is not None and _is_argument_error(_tool_spec, call.arguments, raw_error):
+            # RC3: a handler's own "requires ..." refusal (a missing field is
+            # not schema-checked) gets the same one-line call as above.
+            payload["suggestion"] = _repair_hint(_tool_spec)
+            message = f"{message} {payload['suggestion']}"
         if call.tool_id not in _CORE_TOOL_IDS and not _PLAN_FSM_SUSPENDED.get():  # Universal FSM Enforcement
             # Wrong-Tool Escape Hatch note (see _advance_fsm_on_dispatch's
             # own comment) surfaces only after repeated failures, so it must
@@ -10406,6 +10417,25 @@ def dispatch_tool_call(
             call.tool_id, resolved_arguments, ok=ok, result=payload if ok else {}, error=None if ok else message
         )
     return ToolResult(call.tool_id, ok, payload, message, duration_ms)
+
+
+_ARGUMENT_ERROR = re.compile(r"requires?|required|takes exactly|missing|must be (?:a|an|one of)", re.I)
+
+
+def _is_argument_error(spec: Any, arguments: dict[str, Any], error: str | None) -> bool:
+    """A failed call whose arguments were the problem: a required parameter
+    is absent, or the handler's refusal is about an argument."""
+    if any(p.required and p.name not in (arguments or {}) for p in spec.parameters):
+        return True
+    return bool(_ARGUMENT_ERROR.search(error or ""))
+
+
+def _repair_hint(spec: Any) -> str:
+    """``Call it as: <signature>`` for a call that failed argument
+    validation (RC3). Under the minimal profile the signature shows the
+    parameters its compact schema shows."""
+    only = shown_parameters(spec.id) if minimal_profile_active() else None
+    return f"Call it as: {call_signature(spec, only)}"
 
 
 def summarize_result(call: ToolCall, result: ToolResult) -> str:

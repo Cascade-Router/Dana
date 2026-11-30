@@ -396,6 +396,53 @@ def unknown_arguments_message(spec: ToolSpec, unknown: list[str]) -> str:
     return f"{spec.id}: unknown argument(s): {keys}. Allowed: {allowed}. Resend with allowed names only."
 
 
+# RC3 per-tool repair hint: the value shape a parameter takes, by name, where
+# its type alone is ambiguous (an array of arrays, a free-form object).
+_SHAPE_BY_NAME = {"positions": "[[u, v], ...]", "overrides": '{"<id>": <value>}', "center": "[x, y]"}
+_SIGNATURE_MAX_PARAMS = 12
+
+
+def _example_value(param: ToolParameterSpec) -> str:
+    if param.name in _SHAPE_BY_NAME:
+        return _SHAPE_BY_NAME[param.name]
+    if param.enum:
+        shown = "|".join(json.dumps(v) for v in param.enum[:4])
+        return shown + ("|..." if len(param.enum) > 4 else "")
+    if param.type == "array":
+        return {
+            "number": "[<number>, ...]",
+            "integer": "[<int>, ...]",
+            "string": '["<name>", ...]',
+            "array": "[[<number>, <number>], ...]",
+            "object": "[{...}, ...]",
+        }.get(param.items_type, "[...]")
+    return {
+        "number": "<number>",
+        "integer": "<int>",
+        "boolean": "true|false",
+        "string": f'"<{param.name}>"',
+        "object": '{"<key>": <value>}',
+    }.get(param.type, "<value>")
+
+
+def call_signature(spec: ToolSpec, only: tuple[str, ...] | None = None) -> str:
+    """One line showing how to call ``spec``: every parameter name with the
+    shape of its value, required ones first, e.g.
+    ``perform_freecad_boolean(operation="cut"|"union"|"intersect", base_object="<base_object>", ...)``.
+    ``only`` limits it to those parameter names, in that order (a tool
+    profile's compact schema). Deterministic, so a repeated mistake gets
+    byte-identical text."""
+    if only is None:
+        params = list(spec.parameters)
+    else:
+        by_name = {p.name: p for p in spec.parameters}
+        params = [by_name[name] for name in only if name in by_name]
+    params.sort(key=lambda p: not p.required)  # stable: required first, then the order above
+    shown = params[:_SIGNATURE_MAX_PARAMS]
+    args = ", ".join(f"{p.name}={_example_value(p)}" for p in shown)
+    return f"{spec.id}({args}{', ...' if len(params) > len(shown) else ''})"
+
+
 def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
     """``None`` when ``arguments`` matches ``spec``'s own schema; otherwise
     a plain-English message — worded for the Honest Error Handler to hand
