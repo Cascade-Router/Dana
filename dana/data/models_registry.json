@@ -227,8 +227,8 @@
           "context_window": 131072,
           "max_output_tokens": 8192,
           "pricing": {
-            "prompt_per_1m": 0.1,
-            "completion_per_1m": 0.32
+            "prompt_per_1m": 0.59,
+            "completion_per_1m": 0.79
           },
           "rate_limits": {
             "tpm": null,
