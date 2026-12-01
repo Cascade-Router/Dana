@@ -2,13 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Optional
-from unittest.mock import MagicMock, patch
+import importlib.abc
+import sys
+import types
+from typing import Any, Optional
+from unittest.mock import patch
+
+import pytest
 
 from dana.audio.devices import (
     get_default_audio_devices,
     resolve_live_input_device,
 )
+
+
+def _fake_sounddevice(**attrs: Any) -> types.ModuleType:
+    """A stand-in ``sounddevice`` module: importing the real one runs
+    ``Pa_Initialize()``, which raises on headless Linux CI."""
+    module = types.ModuleType("sounddevice")
+    module.__dict__.update(attrs)
+    return module
+
+
+class _RaisingSounddeviceFinder(importlib.abc.MetaPathFinder):
+    """Makes ``import sounddevice`` raise the way PortAudio does with no server."""
+
+    def find_spec(self, fullname, path, target=None):  # noqa: ANN001, ANN201
+        if fullname == "sounddevice":
+            raise OSError("Error initializing PortAudio: PulseAudio_Initialize: Can't connect to server")
+        return None
 
 
 def test_get_default_audio_devices_returns_os_pair() -> None:
@@ -23,7 +45,10 @@ def test_get_default_audio_devices_returns_os_pair() -> None:
 
 
 def test_get_default_audio_devices_matches_sounddevice_default() -> None:
-    import sounddevice as sd
+    try:
+        import sounddevice as sd
+    except Exception:  # noqa: BLE001
+        pytest.skip("PortAudio/sounddevice unavailable in headless environment")
 
     din, dout = get_default_audio_devices()
     raw = sd.default.device
@@ -45,20 +70,36 @@ def test_get_default_audio_devices_matches_sounddevice_default() -> None:
     assert dout == _norm(expect_out)
 
 
-def test_get_default_audio_devices_tolerates_query_failure() -> None:
-    mock_default = MagicMock()
-    type(mock_default).device = property(
-        lambda self: (_ for _ in ()).throw(RuntimeError("no audio"))
-    )
-    with patch("sounddevice.default", mock_default):
-        din, dout = get_default_audio_devices()
+def test_get_default_audio_devices_tolerates_query_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _BrokenDefault:
+        @property
+        def device(self) -> Any:
+            raise RuntimeError("no audio")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", _fake_sounddevice(default=_BrokenDefault()))
+    din, dout = get_default_audio_devices()
     assert din is None and dout is None
 
 
+@pytest.mark.parametrize("how", ["oserror", "importerror"])
+def test_get_default_audio_devices_when_sounddevice_import_fails(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Headless CI: ``import sounddevice`` raises, so the defaults are unknown."""
+    if how == "oserror":
+        monkeypatch.delitem(sys.modules, "sounddevice", raising=False)
+        monkeypatch.setattr(sys, "meta_path", [_RaisingSounddeviceFinder(), *sys.meta_path])
+    else:
+        monkeypatch.setitem(sys.modules, "sounddevice", None)
+    assert get_default_audio_devices() == (None, None)
+    idx, rate, reason = resolve_live_input_device(None, floor=1e-4)
+    assert (idx, reason) == (None, "quiet_mic")
+    assert rate > 0
 
 
 def test_resolve_live_input_device_keeps_live_default() -> None:
     with (
+        patch.dict(sys.modules, {"sounddevice": _fake_sounddevice()}),
         patch("dana.audio.devices._input_samplerate", return_value=44100),
         patch("dana.audio.devices._probe_input_rms", return_value=0.01),
     ):
@@ -87,8 +128,15 @@ def test_resolve_live_input_device_fallback_first_live() -> None:
         patch("dana.audio.devices._input_samplerate", return_value=44100),
         patch("dana.audio.devices._probe_input_rms", side_effect=_rms),
         patch("dana.audio.devices.get_default_audio_devices", return_value=(0, 5)),
-        patch("sounddevice.query_devices", return_value=devices),
-        patch("sounddevice.query_hostapis", return_value=hostapis),
+        patch.dict(
+            sys.modules,
+            {
+                "sounddevice": _fake_sounddevice(
+                    query_devices=lambda *a, **k: devices,
+                    query_hostapis=lambda *a, **k: hostapis,
+                )
+            },
+        ),
     ):
         idx, rate, reason = resolve_live_input_device(None, floor=1e-4)
     assert idx == 2
@@ -107,8 +155,15 @@ def test_resolve_live_input_device_quiet_when_none_live() -> None:
         patch("dana.audio.devices._input_samplerate", return_value=44100),
         patch("dana.audio.devices._probe_input_rms", return_value=0.0),
         patch("dana.audio.devices.get_default_audio_devices", return_value=(None, None)),
-        patch("sounddevice.query_devices", return_value=devices),
-        patch("sounddevice.query_hostapis", return_value=hostapis),
+        patch.dict(
+            sys.modules,
+            {
+                "sounddevice": _fake_sounddevice(
+                    query_devices=lambda *a, **k: devices,
+                    query_hostapis=lambda *a, **k: hostapis,
+                )
+            },
+        ),
     ):
         idx, rate, reason = resolve_live_input_device(None, floor=1e-4)
     assert idx is None

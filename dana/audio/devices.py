@@ -8,6 +8,20 @@ _FALLBACK_RATE = 16000
 _SKIP_NAME_TOKENS = ("mapper", "primary sound", "cable", "vb-audio")
 
 
+def _load_sounddevice() -> Any:
+    """Import ``sounddevice`` or return ``None``.
+
+    ``import sounddevice`` calls ``Pa_Initialize()`` at import time, which raises
+    ``PortAudioError`` (or ``OSError`` when the PortAudio library is missing)
+    on headless hosts such as Linux CI without a PulseAudio server.
+    """
+    try:
+        import sounddevice as sd
+    except Exception:  # noqa: BLE001
+        return None
+    return sd
+
+
 def get_default_audio_devices() -> tuple[Optional[int], Optional[int]]:
     """Return the current OS default (input_idx, output_idx).
 
@@ -15,8 +29,9 @@ def get_default_audio_devices() -> tuple[Optional[int], Optional[int]]:
     when PortAudio has not bound a default; callers should then omit ``device``
     so sounddevice targets the system default at stream-open time.
     """
-    import sounddevice as sd
-
+    sd = _load_sounddevice()
+    if sd is None:
+        return None, None
     try:
         raw = sd.default.device
     except Exception:  # noqa: BLE001
@@ -45,8 +60,9 @@ def get_default_audio_devices() -> tuple[Optional[int], Optional[int]]:
 
 def default_device_samplerate(kind: str = "input") -> Optional[int]:
     """Host default sample rate for the current OS default input or output."""
-    import sounddevice as sd
-
+    sd = _load_sounddevice()
+    if sd is None:
+        return None
     din, dout = get_default_audio_devices()
     idx = din if kind == "input" else dout
     try:
@@ -62,11 +78,12 @@ def default_device_samplerate(kind: str = "input") -> Optional[int]:
 
 def _input_samplerate(device: Optional[int]) -> int:
     """Native sample rate for ``device`` (``None`` → OS default input)."""
-    import sounddevice as sd
-
     if device is None:
         rate = default_device_samplerate("input")
         return int(rate) if rate is not None and rate > 0 else _FALLBACK_RATE
+    sd = _load_sounddevice()
+    if sd is None:
+        return _FALLBACK_RATE
     try:
         info = sd.query_devices(int(device))
         return int(round(float(info.get("default_samplerate", _FALLBACK_RATE)))) or _FALLBACK_RATE
@@ -77,8 +94,10 @@ def _input_samplerate(device: Optional[int]) -> int:
 def _probe_input_rms(device: Optional[int], rate: int, seconds: float = 0.35) -> float:
     """Short blocking capture RMS; 0.0 on failure / empty."""
     import numpy as np
-    import sounddevice as sd
 
+    sd = _load_sounddevice()
+    if sd is None:
+        return 0.0
     frames = max(1, int(round(float(rate) * float(seconds))))
     for channels in (1, 2):
         kwargs: dict[str, Any] = {
@@ -114,8 +133,6 @@ def resolve_live_input_device(
       or quiet-mic fallback when ``reason == "quiet_mic"``;
     - ``reason`` is ``"default_live"``, ``"fallback_live"``, or ``"quiet_mic"``.
     """
-    import sounddevice as sd
-
     rate = _input_samplerate(default_idx)
     try:
         rms = _probe_input_rms(default_idx, rate, seconds=0.35)
@@ -132,6 +149,9 @@ def resolve_live_input_device(
         if din is not None:
             skip.add(int(din))
 
+    sd = _load_sounddevice()
+    if sd is None:
+        return None, rate, "quiet_mic"
     try:
         devices = sd.query_devices()
         hostapis = sd.query_hostapis()

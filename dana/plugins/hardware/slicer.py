@@ -45,12 +45,18 @@ _SLICER_NAMES = ("prusa-slicer-console", "prusa-slicer", "PrusaSlicer")
 _WINDOWS_DEFAULT = Path(r"C:\Program Files\Prusa3D\PrusaSlicer\prusa-slicer-console.exe")
 
 
+def _is_windows() -> bool:
+    """Seam for tests: patching ``os.name`` itself makes ``pathlib.Path``
+    try to build a ``WindowsPath`` on Linux, which Python 3.12 refuses."""
+    return os.name == "nt"
+
+
 def windows_prusa_installs() -> list[Path]:
     """PrusaSlicer's command-line binaries in its Windows install places,
     newest version first (RC1): the per-user install (winget,
     ``%LOCALAPPDATA%/Programs/PrusaSlicer/PrusaSlicer-<version>``), which is
     not on PATH, then the all-users installer's Program Files folder."""
-    if os.name != "nt":
+    if not _is_windows():
         return []
     found: list[Path] = []
     local = os.environ.get("LOCALAPPDATA")

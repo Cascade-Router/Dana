@@ -202,7 +202,7 @@ def test_a_per_user_windows_install_is_found_newest_first(tmp_path: Path, monkey
     for version in ("PrusaSlicer-2.8.1", "PrusaSlicer-2.9.7"):
         (tmp_path / "Programs" / "PrusaSlicer" / version).mkdir(parents=True)
         (tmp_path / "Programs" / "PrusaSlicer" / version / "prusa-slicer-console.exe").write_bytes(b"")
-    monkeypatch.setattr(slicer.os, "name", "nt")
+    monkeypatch.setattr(slicer, "_is_windows", lambda: True)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(slicer, "_WINDOWS_DEFAULT", tmp_path / "missing.exe")
     installs = slicer.windows_prusa_installs()
