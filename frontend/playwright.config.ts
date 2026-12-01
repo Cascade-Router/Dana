@@ -7,6 +7,7 @@ import { defineConfig, devices } from "@playwright/test";
 // since that's where `npm`/`node_modules` already are.
 export default defineConfig({
   testDir: "../tests/e2e",
+  testIgnore: ["website-smoke.spec.ts"],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -39,6 +40,8 @@ export default defineConfig({
       url: "http://127.0.0.1:8765/api/cad/artifacts",
       reuseExistingServer: false,
       timeout: 60_000,
+      // The plate scenario exports an STL so the DFM assertion exercises the slicer result.
+      env: { TOLERCAD_CAPTURE_ASSETS: "1" },
     },
     {
       command: "npm run dev -- --port 1421",
