@@ -1,8 +1,6 @@
 # TolerCAD launch posts and transfer checklist
 
-Replace the founder placeholder in the company site and announcement before posting:
-
-`[ADD_YOUR_LINKEDIN_URL_AND_EMAIL_HERE]`
+Founder/contact: Amirhosein Mohaddesi — [LinkedIn](https://www.linkedin.com/in/amohaddesi/)
 
 ## Show HN
 
@@ -44,7 +42,7 @@ The repo is AGPL-3.0. The `dana` Python package and `DANA_*` configuration remai
 Product: https://tolerium.github.io/tolercad/
 
 Code and audit trail: https://github.com/tolerium/tolercad
-Founder/contact: [ADD_YOUR_LINKEDIN_URL_AND_EMAIL_HERE]
+Founder/contact: Amirhosein Mohaddesi — https://www.linkedin.com/in/amohaddesi/
 
 ## r/FreeCAD and r/LocalLLaMA
 

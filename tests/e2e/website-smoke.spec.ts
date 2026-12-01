@@ -15,8 +15,17 @@ test("launch site routes render cleanly at desktop and mobile widths", async ({ 
       await expect(page.locator("main#main")).toBeVisible();
       expect(await page.title()).not.toBe("");
       expect(await page.locator('meta[name="description"]').getAttribute("content")).toBeTruthy();
-      expect(await page.locator('meta[property="og:image"]').getAttribute("content")).toContain("og-card.png");
+      const ogImage = await page.locator('meta[property="og:image"]').getAttribute("content");
+      expect(ogImage).toMatch(/^https?:\/\/.+\/images\/og-card\.png$/);
+      expect(await page.locator('meta[name="twitter:image"]').getAttribute("content")).toBe(ogImage);
       expect(await page.locator('meta[name="twitter:card"]').getAttribute("content")).toBe("summary_large_image");
+      expect(await page.locator("body").innerText()).not.toMatch(/ADD_YOUR_|\[ADD_/);
+      if (route === "/") {
+        const founderLink = page.locator("#founder-contact a.founder-link");
+        await expect(founderLink).toBeVisible();
+        await expect(founderLink).toHaveAttribute("href", /^https:\/\/www\.linkedin\.com\/in\/[\w-]+\/?$/);
+        await expect(founderLink).toContainText("Amirhosein Mohaddesi");
+      }
       const overflow = await page.locator("html").evaluate((root) => ({
         difference: root.scrollWidth - root.clientWidth,
         elements: Array.from(root.querySelectorAll("*"))

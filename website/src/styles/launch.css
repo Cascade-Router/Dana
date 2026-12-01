@@ -441,26 +441,20 @@ figcaption {
   font-weight: 650;
 }
 
-.founder-placeholder {
-  display: grid;
-  gap: 0.25rem;
-  padding-top: 0.25rem;
-}
-
-.founder-placeholder span {
+.founder-link__label {
+  display: block;
+  margin-bottom: 0.15rem;
   color: var(--muted);
   font-size: 0.82rem;
+  font-weight: 500;
 }
 
-.founder-placeholder code,
 code {
   font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 
-.founder-placeholder code {
+.founder-link {
   overflow-wrap: anywhere;
-  color: var(--amber);
-  font-size: 0.78rem;
 }
 
 .fine-print {

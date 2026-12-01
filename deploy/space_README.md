@@ -22,4 +22,4 @@ real client (Tauri desktop app / Vercel-hosted web UI), which talks to this
 Space's `"chat"`/`"artifacts"` API endpoints rather than this page's own
 chat widget.
 
-License: AGPL-3.0. Source: https://github.com/Cascade-Router/Dana
+License: AGPL-3.0. Source: https://github.com/tolerium/tolercad

@@ -35,9 +35,9 @@ jobs:
       - name: Install and build Astro site
         working-directory: website
         env:
-          # Project Pages URL: https://cascade-router.github.io/Dana/
-          SITE_URL: https://cascade-router.github.io
-          BASE_PATH: /Dana/
+          # Project Pages URL: https://tolerium.github.io/tolercad/
+          SITE_URL: https://tolerium.github.io
+          BASE_PATH: /tolercad/
           ASTRO_PAGES: "1"
         run: |
           npm ci
