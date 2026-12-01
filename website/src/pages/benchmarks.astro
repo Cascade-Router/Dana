@@ -1,0 +1,71 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="TolerCAD Benchmarks & Audit Trail | Tolerium"
+  description="Run-count-aware TolerCAD benchmark history, real FreeCAD verification, PrusaSlicer 2.9.7 calibration, and RC4 air-gap audit."
+  path="/benchmarks"
+>
+  <main id="main">
+    <section class="page-hero page-width">
+      <p class="eyebrow">ENGINEERING PROOF / AUDIT TRAIL</p>
+      <h1>Results with the model, engine, and run count attached.</h1>
+      <p class="hero__lead">Live model results vary. The progression below keeps the tested engine and denominator visible instead of turning one run into a universal success rate.</p>
+    </section>
+
+    <section class="section page-width">
+      <div class="section-heading">
+        <div><p class="eyebrow">LIVE CAD EVALUATION</p><h2>Phase 12 → 18 / RC1 → RC4</h2></div>
+        <p class="fine-print">Free models · $0 recorded cost · exact-solution checks where specified</p>
+      </div>
+      <div class="table-wrap">
+        <table class="benchmark-table">
+          <thead><tr><th>Run</th><th>Engine / model</th><th>Observed result</th><th>What changed or what it means</th></tr></thead>
+          <tbody>
+            <tr><th>Phase 12</th><td>Mock · Nemotron 3.5 Lightning</td><td>0 / 3 cases; 1 / 4 turns</td><td>Baseline: max 1,999 tool-schema tokens across 88 calls.</td></tr>
+            <tr><th>Phase 13</th><td>Mock · same model</td><td>0 / 3 in each of two runs</td><td>Deterministic fixes closed baseline failure paths; the failures moved downstream.</td></tr>
+            <tr><th>Phase 14</th><td>Mock · same model</td><td>5 / 12 cases across four runs</td><td>First passes; final two runs scored 1 / 3 each. Run-to-run variance remains material.</td></tr>
+            <tr><th>Phase 15</th><td>Real FreeCAD · Nemotron Ultra 550B Free</td><td>9 / 12 cases; 16 / 19 turns</td><td>One full 12-part run. Separate three-case smoke runs: Ultra 6 / 6; Lightning 2 / 9.</td></tr>
+            <tr><th>Phase 16</th><td>Real FreeCAD · Nemotron Ultra 550B Free</td><td>7 / 12 cases; 13 / 19 turns</td><td>One full run; a single run can move by a case or more.</td></tr>
+            <tr><th>Phase 17</th><td>Real FreeCAD · Nemotron Ultra 550B Free</td><td>11 / 24 case-runs</td><td>Two runs per each of 12 cases; five cases changed pass/fail between runs.</td></tr>
+            <tr><th>Phase 18</th><td>Real FreeCAD · targeted cases</td><td>4 / 6 case-runs (previously 3 / 6)</td><td>Targeted face-cutout contract check, not a full 12-case benchmark.</td></tr>
+            <tr><th>RC1</th><td>FreeCAD + PrusaSlicer 2.9.7</td><td>12 / 12 sliced; 9 pass, 3 warn</td><td>Initial “air-gapped” label was incorrect: 71 / 118 local-model calls went to OpenRouter.</td></tr>
+            <tr><th>RC2</th><td>Real FreeCAD · local Qwen 7B / 14B</td><td>0 / 3 each; 0 off-machine calls</td><td>Routing and context handoff were fixed; both runs were genuinely local.</td></tr>
+            <tr><th>RC3</th><td>Real FreeCAD · local Qwen, minimal profile</td><td>14B 1 / 3; 7B 0 / 3</td><td>948 tool-schema tokens per call; 0 / 52 calls off-machine.</td></tr>
+            <tr><th>RC4</th><td>Real FreeCAD · local Qwen, face-origin hints</td><td>7B 1 / 3; 14B 1 / 3</td><td>977 tool-schema tokens; 0 / 71 local calls off-machine. Remaining failures are reported in the paper.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fine-print note">The phase live checks measure model planning and argument quality; they are not equivalent to the deterministic scripted reference suite. All 12 reference solutions pass on real FreeCAD. One run cannot rank a code version reliably.</p>
+    </section>
+
+    <section class="section section--tint">
+      <div class="page-width">
+        <p class="eyebrow">MANUFACTURING CALIBRATION / RC1</p>
+        <h2>Real slicer, measured assumptions.</h2>
+        <div class="proof-cards">
+          <article><strong>12 / 12</strong><span>reference parts sliced by PrusaSlicer 2.9.7</span></article>
+          <article><strong>9 PASS</strong><span>DFM pass; 3 warn; 0 fail</span></article>
+          <article><strong>0</strong><span>slicer stability warnings across those parts</span></article>
+        </div>
+        <p class="section-copy">The DFM gate warns on three known-good parts: two for overhang (5.7% cable-clamp roof; 3.8% under mounting-plate fillets) and one for the enclosure's 1 mm lip. PrusaSlicer reported no stability issues on any of the twelve. Estimates use default slicer settings and are not physical print results; the wall and overhang thresholds remain uncalibrated against printed parts.</p>
+      </div>
+    </section>
+
+    <section class="section page-width">
+      <div class="section-heading">
+        <div><p class="eyebrow">ADVERSARIAL / REGRESSION CHECKS</p><h2>Deterministic checks still matter.</h2></div>
+      </div>
+      <div class="capability-grid capability-grid--two">
+        <article><span class="index-label">KOBAYASHI MARU</span><h3>5 / 5 mock + 5 / 5 real FreeCAD</h3><p>Scripted adversarial tool-call gauntlet; the model context distiller still runs locally and is capped to the configured Ollama context.</p></article>
+        <article><span class="index-label">OFFLINE SUITE</span><h3>7 / 7 tasks · 0 / 68 over budget</h3><p>Every tool-schema turn stayed at or below 2,000 tokens; observed peak 1,850. These scripted evals measure the loop and geometry checks, not live model skill.</p></article>
+      </div>
+      <div class="source-links">
+        <a href="https://github.com/tolerium/tolercad/blob/main/docs/WHITE_PAPER.md" target="_blank" rel="noopener noreferrer">Read the full White Paper <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/tolerium/tolercad/blob/main/docs/AGENT_HANDOFF.md" target="_blank" rel="noopener noreferrer">Verified handoff and audit notes <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/tolerium/tolercad" target="_blank" rel="noopener noreferrer">Repository <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+  </main>
+</BaseLayout>

@@ -9,8 +9,8 @@
  *
  * Perf, matching this site's existing "don't init until visible" pattern
  * (TerminalReveal.astro): the model-viewer JS module (~180KB) is only
- * dynamically imported once this section nears the viewport (see the
- * <script> below), and the element's own `loading="lazy"` defers the GLB
+ * dynamically imported once this section nears the viewport (see the script
+ * block below), and the element's own `loading="lazy"` defers the GLB
  * fetch itself the same way.
  *
  * The model is website/public/models/mounting-plate.glb: the mounting plate
@@ -76,7 +76,7 @@ const modelSrc = withBase("models/mounting-plate.glb");
   }
 </style>
 
-<script>
+<script lang="ts">
   const mount = document.getElementById("part-viewer-mount");
   if (mount) {
     const load = async () => {

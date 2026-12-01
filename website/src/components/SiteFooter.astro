@@ -4,27 +4,14 @@ import { withBase } from "../utils/withBase";
 const year = new Date().getFullYear();
 ---
 
-<footer class="border-t border-ink-600">
-  <div
-    class="mx-auto flex max-w-6xl flex-col gap-3 px-6 py-10 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between"
-  >
-    <p>
-      <span class="font-semibold text-slate-300">Tolerium · TolerCAD</span>
-      <span class="mx-2 text-slate-700">·</span>
-      agentic CAD engineer · AGPL-3.0 · © {year}
-    </p>
-    <div class="flex flex-wrap gap-4">
-      <a href={withBase("#demo")} class="hover:text-teal">Live Demo</a>
-      <a href={withBase("terminal")} class="hover:text-teal">Terminal</a>
-
-      <a
-        href="https://github.com/tolerium/tolercad"
-        class="hover:text-teal"
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        GitHub
-      </a>
-    </div>
+<footer class="site-footer">
+  <div class="site-footer__inner">
+    <p><strong>Tolerium · TolerCAD</strong> <span>AGPL-3.0 · © {year}</span></p>
+    <nav aria-label="Footer">
+      <a href={withBase()}>Company</a>
+      <a href={withBase("product")}>Product</a>
+      <a href={withBase("benchmarks")}>Benchmarks</a>
+      <a href="https://github.com/tolerium/tolercad" rel="noopener noreferrer" target="_blank">GitHub</a>
+    </nav>
   </div>
 </footer>

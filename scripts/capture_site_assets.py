@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
-from PIL import Image, ImageDraw, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 PRINT_PACK = ROOT / "reports" / "print_pack"
@@ -169,6 +169,55 @@ def _verify_images(paths: list[Path], expected_size: tuple[int, int] | None = No
             print(f"{path.name}: {image.width}x{image.height}, {path.stat().st_size:,} bytes")
 
 
+def _generate_og_card() -> Path:
+    source = IMAGE_DIR / SCREENSHOTS[0]
+    if not source.is_file():
+        raise FileNotFoundError(f"Product UI screenshot is missing: {source}")
+
+    image = Image.new("RGB", (1200, 630), "#f1f3ef")
+    draw = ImageDraw.Draw(image)
+    try:
+        bold = ImageFont.truetype("arialbd.ttf", 46)
+        medium = ImageFont.truetype("arialbd.ttf", 17)
+        regular = ImageFont.truetype("arial.ttf", 21)
+        small = ImageFont.truetype("arial.ttf", 14)
+    except OSError:
+        bold = medium = regular = small = ImageFont.load_default()
+
+    draw.rounded_rectangle((62, 58, 102, 98), radius=8, fill="#147d78")
+    draw.text((74, 62), "T", fill="#ffffff", font=medium)
+    draw.text((116, 61), "TOLERIUM  /  ENGINEERING LAB", fill="#53676b", font=medium)
+    draw.text((62, 148), "Deterministic AI", fill="#142a30", font=bold)
+    draw.text((62, 205), "for Mechanical CAD", fill="#142a30", font=bold)
+    draw.text((62, 262), "& Manufacturing", fill="#142a30", font=bold)
+    draw.text((64, 350), "TolerCAD", fill="#147d78", font=medium)
+    draw.multiline_text(
+        (64, 382),
+        "Python owns dimensions, geometry checks,\\nand zero-LLM parameter rebuilds.",
+        fill="#53676b",
+        font=regular,
+        spacing=7,
+    )
+    draw.text((64, 500), "MOCK UI CAPTURE  ·  VERIFIED FREECAD PARTS", fill="#53676b", font=small)
+    draw.line((64, 544, 420, 544), fill="#147d78", width=3)
+
+    with Image.open(source) as screenshot:
+        preview = ImageOps.fit(
+            screenshot.convert("RGB"),
+            (690, 432),
+            method=Image.Resampling.LANCZOS,
+            centering=(0.5, 0.48),
+        )
+    draw.rounded_rectangle((487, 98, 1190, 543), radius=13, fill="#c6d1cd")
+    mask = Image.new("L", preview.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *preview.size), radius=12, fill=255)
+    image.paste(preview, (480, 90), mask)
+
+    output = IMAGE_DIR / "og-card.png"
+    image.save(output, optimize=True)
+    return output
+
+
 def _verify_architecture() -> None:
     path = IMAGE_DIR / "architecture.svg"
     root = ET.parse(path).getroot()
@@ -195,8 +244,10 @@ def main() -> int:
 
     part_images = [_render_part(part_id, label) for part_id, label in PARTS]
     screenshot_images = [IMAGE_DIR / filename for filename in SCREENSHOTS]
+    og_card = _generate_og_card()
     _verify_images(part_images, expected_size=(1600, 1200))
     _verify_images(screenshot_images, expected_size=(2880, 1800))
+    _verify_images([og_card], expected_size=(1200, 630))
     _verify_architecture()
     print("Generated 6 PNG assets and verified the architecture SVG.")
     return 0

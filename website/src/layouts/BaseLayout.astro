@@ -1,6 +1,8 @@
 ---
 import "../styles/global.css";
-import GlobalChat from "../components/GlobalChat.astro";
+import "../styles/launch.css";
+import SiteHeader from "../components/SiteHeader.astro";
+import SiteFooter from "../components/SiteFooter.astro";
 import { withBase } from "../utils/withBase";
 
 interface Props {
@@ -10,57 +12,45 @@ interface Props {
 }
 
 const {
-  title = "TolerCAD by Tolerium — Deterministic CAD Engineering",
+  title = "Tolerium — Deterministic AI for Mechanical CAD & Manufacturing",
   description =
-    "TolerCAD is Tolerium's open-source CAD engineering product: deterministic Python code drives and verifies FreeCAD geometry, with zero-LLM parameter rebuilds.",
+    "Tolerium builds TolerCAD: deterministic Python code owns CAD dimensions, geometry checks, and zero-LLM rebuilds.",
   path = "/",
 } = Astro.props;
 
-const base = import.meta.env.BASE_URL;
-const pathname = `${base}${path.replace(/^\//, "")}`.replace(/\/{2,}/g, "/");
-const canonical = new URL(pathname, Astro.site).toString();
+const canonical = new URL(withBase(path), Astro.site).toString();
+const socialImage = new URL(withBase("images/og-card.png"), Astro.site).toString();
 ---
 
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0d1117" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f1f3ef" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
     <link rel="icon" type="image/svg+xml" href={withBase("favicon.svg")} />
-    <!-- Only the typed webp preload — a browser without webp support just
-         skips it (falling back to the normal, un-preloaded <picture> PNG
-         fetch); an unconditional second PNG preload here would double-fetch
-         the logo on every webp-capable browser instead. -->
-    <link
-      rel="preload"
-      as="image"
-      href={withBase("dana-logo.webp")}
-      type="image/webp"
-      fetchpriority="high"
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tolerium" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={socialImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={socialImage} />
   </head>
-  <body class="font-sans">
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <SiteHeader />
     <slot />
-    <GlobalChat />
+    <SiteFooter />
     <script>
       // Lightweight IntersectionObserver reveal (no animation libs on critical path).
       const nodes = document.querySelectorAll("[data-reveal]");

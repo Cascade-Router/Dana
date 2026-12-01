@@ -2,10 +2,14 @@
 import { withBase } from "../utils/withBase";
 
 const links = [
-  { href: withBase("#features"), label: "Features" },
-  { href: withBase("#architecture"), label: "Architecture" },
-  { href: withBase("#routing"), label: "Routing" },
-  { href: withBase("#demo"), label: "Demo" },
+  { href: withBase(), label: "Company" },
+  { href: withBase("product"), label: "TolerCAD" },
+  { href: withBase("benchmarks"), label: "Benchmarks" },
+  {
+    href: "https://huggingface.co/spaces/AMIXXM/Dana",
+    label: "Live Demo",
+    external: true,
+  },
   {
     href: "https://github.com/tolerium/tolercad",
     label: "GitHub",
@@ -14,39 +18,28 @@ const links = [
 ];
 ---
 
-<header class="relative z-20 mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-5">
-  <a href={withBase()} class="group flex items-center gap-3 text-white">
-    <picture>
-      <source srcset={withBase("dana-logo.webp")} type="image/webp" />
-      <img
-        src={withBase("dana-logo.png")}
-        alt="TolerCAD"
-        width="36"
-        height="36"
-        class="h-9 w-9 object-contain"
-        decoding="async"
-      />
-    </picture>
-    <span class="text-lg font-semibold tracking-tight">TolerCAD</span>
-  </a>
-  <nav class="flex flex-wrap items-center justify-end gap-x-5 gap-y-1 text-sm font-medium text-slate-300" aria-label="Primary">
-    {
-      links.map((link) =>
-        link.external ? (
+<header class="site-header">
+  <div class="site-header__inner">
+    <a href={withBase()} class="brand" aria-label="Tolerium home">
+      <span class="brand__mark" aria-hidden="true">T</span>
+      <span class="brand__name">
+        <strong>Tolerium</strong>
+        <small>ENGINEERING LAB</small>
+      </span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      {
+        links.map((link) => (
           <a
             href={link.href}
-            class="transition hover:text-teal-soft"
-            rel="noopener noreferrer"
-            target="_blank"
+            class={link.label === "GitHub" ? "site-nav__github" : ""}
+            rel={link.external ? "noopener noreferrer" : undefined}
+            target={link.external ? "_blank" : undefined}
           >
             {link.label}
           </a>
-        ) : (
-          <a href={link.href} class="transition hover:text-teal-soft">
-            {link.label}
-          </a>
-        ),
-      )
-    }
-  </nav>
+        ))
+      }
+    </nav>
+  </div>
 </header>

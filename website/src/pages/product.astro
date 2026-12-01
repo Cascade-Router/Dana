@@ -1,0 +1,157 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { withBase } from "../utils/withBase";
+
+const parts = [
+  {
+    id: "t1_mounting_plate",
+    name: "Mounting plate",
+    dimensions: "100 × 60 × 5 mm",
+    status: "PASS",
+    statusClass: "status--pass",
+    detail: "5 mm minimum wall · 0.0% overhang",
+    time: "82 min 45 sec",
+    filament: "20.14 g",
+  },
+  {
+    id: "t2_cable_clamp",
+    name: "Cable clamp",
+    dimensions: "50 × 20 × 15 mm",
+    status: "WARN",
+    statusClass: "status--warn",
+    detail: "2.58 mm minimum wall · 5.7% overhang",
+    time: "32 min 54 sec",
+    filament: "8.38 g",
+  },
+  {
+    id: "t2_enclosure",
+    name: "Enclosure",
+    dimensions: "80 × 60 × 33 mm",
+    status: "WARN",
+    statusClass: "status--warn",
+    detail: "1.0 mm minimum wall · 1 mm lip",
+    time: "132 min 18 sec",
+    filament: "31.89 g",
+  },
+  {
+    id: "t3_hole_spacing_fillets",
+    name: "Hole spacing + fillets",
+    dimensions: "120 × 50 × 8 mm",
+    status: "WARN",
+    statusClass: "status--warn",
+    detail: "8 mm minimum wall · 3.8% overhang",
+    time: "90 min 48 sec",
+    filament: "25.15 g",
+  },
+];
+---
+
+<BaseLayout
+  title="TolerCAD — Product workflow | Tolerium"
+  description="Explore TolerCAD's deterministic sketch-to-FreeCAD workflow, zero-LLM parameter rebuilds, PrusaSlicer DFM gate, and four verified print-pack parts."
+  path="/product"
+>
+  <main id="main">
+    <section class="page-hero page-width">
+      <p class="eyebrow">PRODUCT / TOLERCAD</p>
+      <h1>From a typed constraint to a checked solid.</h1>
+      <p class="hero__lead">A model can propose a build. Deterministic code parses dimensions, FreeCAD verifies the B-Rep, and every export passes through a DFM gate.</p>
+    </section>
+
+    <section class="section page-width workflow">
+      <div>
+        <p class="eyebrow">THE PIPELINE</p>
+        <h2>One deterministic path to manufacturing files.</h2>
+        <p>The Sketch Constraint Graph carries callout text, not model-invented coordinates. A deterministic resolver validates the dimensions and produces recorded CAD operations.</p>
+        <ul class="check-list">
+          <li>FreeCAD / OpenCASCADE validates the solid and exports STEP and STL.</li>
+          <li>The DFM gate checks topology, watertightness, build volume, walls, and overhang.</li>
+          <li>Parameters-panel edits rebuild from the CAD record with zero LLM calls.</li>
+        </ul>
+      </div>
+      <figure class="architecture-figure">
+        <img src={withBase("images/architecture.svg")} alt="TolerCAD deterministic pipeline from chat or sketch to verified STEP and STL" width="800" height="1370" loading="lazy" />
+      </figure>
+    </section>
+
+    <section class="section section--tint">
+      <div class="page-width">
+        <div class="section-heading">
+          <div><p class="eyebrow">APPLICATION CAPTURE</p><h2>Parameter edits do not ask the model again.</h2></div>
+          <span class="index-label">0 LLM CALLS / REBUILD</span>
+        </div>
+        <figure class="product-shot">
+          <img src={withBase("images/toler-cad-workspace-parameters.png")} alt="TolerCAD interface with editable part dimensions and an Apply and Rebuild control" width="2880" height="1800" loading="lazy" />
+          <figcaption>Scripted UI-test capture: provider/cost labels are fixtures and the screen uses the mock CAD backend. The benchmark gallery below uses print-pack STL geometry verified on FreeCAD.</figcaption>
+        </figure>
+        <div class="dfm-feature">
+          <figure class="dfm-feature__image">
+            <img src={withBase("images/toler-cad-dfm-breakdown.png")} alt="DFM breakdown drawer listing B-Rep, mesh, wall thickness, overhang, build volume, and PrusaSlicer checks" width="2880" height="1800" loading="lazy" />
+            <figcaption>DFM drawer from a scripted UI test; PrusaSlicer dry-run result: 33 min, 8.33 g.</figcaption>
+          </figure>
+          <div>
+            <p class="eyebrow">DFM / ITEMIZED</p>
+            <h3>Every check has a result you can inspect.</h3>
+            <p>The drawer shows B-Rep validity, solid count, mesh closure, minimum wall, overhang share, build volume, and the slicer estimate—not a single opaque “printable” badge.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section page-width">
+      <div class="section-heading">
+        <div><p class="eyebrow">FOUR VERIFIED PRINT-PACK PARTS</p><h2>Geometry and slicer estimates, side by side.</h2></div>
+        <p class="fine-print">FreeCAD B-Rep dimensions; PrusaSlicer 2.9.7 default-profile dry runs.</p>
+      </div>
+      <div class="part-grid">
+        {parts.map((part) => (
+          <article class="part-card">
+            <img src={withBase(`images/${part.id}.png`)} alt={`Studio render of verified ${part.name} print-pack STL`} width="1600" height="1200" loading="lazy" />
+            <div class="part-card__body">
+              <div class="part-card__title"><h3>{part.name}</h3><span class={`status ${part.statusClass}`}>{part.status}</span></div>
+              <p class="part-dimensions">{part.dimensions}</p>
+              <p class="fine-print">{part.detail}</p>
+              <dl class="part-data">
+                <div><dt>Estimated time</dt><dd>{part.time}</dd></div>
+                <div><dt>Filament</dt><dd>{part.filament}</dd></div>
+              </dl>
+            </div>
+          </article>
+        ))}
+      </div>
+      <p class="fine-print note">These are slicer estimates, not measured prints. PrusaSlicer reported no print-stability issues on the 12-part calibration set; the DFM warnings remain in place pending physical measurements.</p>
+    </section>
+
+    <section class="section section--tint">
+      <div class="page-width">
+        <p class="eyebrow">DEPLOYMENT / QUICKSTART</p>
+        <h2>Local and cloud are explicit choices.</h2>
+        <div class="deployment-grid">
+          <article class="deployment-card">
+            <span class="index-label">AIR-GAPPED / LOCAL</span>
+            <h3>Ollama + an 8 GB GPU</h3>
+            <p>RC4 was measured with local Qwen models, real FreeCAD, an 8 GB RTX 2080 SUPER, and zero calls sent off-machine. Model quality still affects success: both tested sizes passed 1 of 3 smoke cases.</p>
+            <pre><code>ollama pull qwen2.5-coder:14b
+python scripts/live_check.py --engine freecad --provider local --model qwen2.5-coder:14b --num-ctx 8192</code></pre>
+          </article>
+          <article class="deployment-card">
+            <span class="index-label">CLOUD / FREE-TIER MODEL</span>
+            <h3>Use an available free provider</h3>
+            <p>Choose an eligible provider and model in the routing configuration. Provider quotas and free-model availability can change; a cloud route is not air-gapped.</p>
+            <pre><code>python scripts/live_check.py --engine freecad --model nvidia/nemotron-3-ultra-550b-a55b:free</code></pre>
+          </article>
+        </div>
+        <div class="quickstart">
+          <div><p class="eyebrow">APP QUICKSTART / WINDOWS POWERSHELL</p><p>Install Python 3.11, FreeCAD 1.0+, Ollama, and Node 20+ first. See the README for complete setup and provider configuration.</p></div>
+          <pre><code>git clone https://github.com/tolerium/tolercad.git
+cd tolercad
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt -r requirements-dev.txt
+powershell -File .\launch_dana.ps1</code></pre>
+        </div>
+        <p class="fine-print">Internal Python package and launch entrypoint remain <code>dana</code> / <code>launch_dana.ps1</code> for v1.0 stability.</p>
+      </div>
+    </section>
+  </main>
+</BaseLayout>

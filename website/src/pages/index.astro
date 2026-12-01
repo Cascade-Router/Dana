@@ -1,101 +1,100 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
-import SiteHeader from "../components/SiteHeader.astro";
-import SiteFooter from "../components/SiteFooter.astro";
-import Hero from "../components/Hero.astro";
-import LiveHfSimulator from "../components/LiveHfSimulator.astro";
-import BentoGrid from "../components/BentoGrid.astro";
-import CadArchitecture from "../components/CadArchitecture.astro";
-import PartViewer from "../components/PartViewer.astro";
-import TerminalReveal from "../components/TerminalReveal.astro";
+import { withBase } from "../utils/withBase";
+
+const founderLinks = "[ADD_YOUR_LINKEDIN_URL_AND_EMAIL_HERE]";
 ---
 
-<BaseLayout path="/">
-  <SiteHeader />
-  <main>
-    <Hero />
-    <LiveHfSimulator />
-    <BentoGrid />
-    <CadArchitecture />
-    <PartViewer />
-    <TerminalReveal />
-
-    <section class="border-t border-slate-800/80 bg-ink-900/30">
-      <div class="mx-auto max-w-6xl px-6 py-20" data-reveal>
-        <h2 class="text-2xl font-semibold text-white sm:text-3xl">
-          What it runs on
-        </h2>
-        <p class="mt-3 max-w-2xl text-slate-400">
-          A FastAPI server, a React/Tauri desktop app and a headless FreeCAD kernel.
+<BaseLayout
+  title="Tolerium — Deterministic AI for Mechanical CAD & Manufacturing"
+  description="Tolerium builds TolerCAD, where deterministic Python owns CAD dimensions, geometry verification, and zero-LLM parameter rebuilds."
+  path="/"
+>
+  <main id="main">
+    <section class="hero page-width">
+      <div class="hero__copy">
+        <p class="eyebrow">TOLERIUM / ENGINEERING LAB</p>
+        <h1>Deterministic AI for Mechanical CAD &amp; Manufacturing</h1>
+        <p class="hero__lead">
+          Language models propose operations. Deterministic Python owns every
+          dimension, rebuild, and geometry check.
         </p>
-        <dl class="mt-10 grid gap-8 sm:grid-cols-2">
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-teal-soft">
-              OS
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              Windows 10 / 11 recommended; the server and test suite also run on Linux (CI)
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-amber">
-              GPU
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              Optional. An 8 GB card runs qwen2.5-coder:14b locally; cloud models need none
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Stack
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              FreeCAD (headless FreeCADCmd) · FastAPI + WebSockets · React/Tauri · Ollama
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Models
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              Local Ollama, or DeepSeek, Gemini, OpenRouter and Groq, picked per turn by one routing file; <code class="font-mono text-teal">DANA_FREE_ONLY</code> keeps every turn at $0
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Tests
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              1,986 pytest cases, Playwright UI tests and seven offline agent evals, blocking in CI — no live model or GPU needed
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Live benchmark
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              12 parts scored by code on real FreeCAD B-rep. A free 550B model: 27 of 48 case runs over three phases (11 of 24 with two runs per case), at $0. A small free model: 2 of 9 on the 3-part smoke set. Fully air-gapped on local Ollama with a minimal single-part tool profile: qwen2.5-coder 14B and 7B 1 of 3 each, every call on the machine.
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Edits and DFM
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              Change any dimension in the Parameters panel (or one API call): FreeCAD rebuilds, exports and re-checks manufacturability with 0 LLM calls. The DFM gate passes 9 of the 12 reference parts and warns on 3; a real PrusaSlicer slices all 12 with no stability issues.
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              License
-            </dt>
-            <dd class="mt-2 text-sm text-slate-300">
-              AGPL-3.0, published as an engineering portfolio piece
-            </dd>
-          </div>
-        </dl>
+        <div class="button-row">
+          <a class="button button--primary" href={withBase("product")}>Explore TolerCAD</a>
+          <a class="button button--secondary" href="https://huggingface.co/spaces/AMIXXM/Dana" target="_blank" rel="noopener noreferrer">Live Demo</a>
+          <a class="button button--text" href="https://github.com/tolerium/tolercad" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <div class="hero__index" aria-hidden="true">
+        <span>01</span>
+        <span>INTENT → VERIFIED SOLID</span>
       </div>
     </section>
+
+    <section class="proof-strip" aria-label="Verified engineering metrics">
+      <div class="proof-strip__inner page-width">
+        <div><strong>1,983</strong><span>automated tests</span></div>
+        <div><strong>≤ 1,850</strong><span>tool-schema tokens</span></div>
+        <div><strong>0</strong><span>LLM calls for browser edits</span></div>
+        <div><strong>0 / 71</strong><span>local calls sent off-machine</span></div>
+      </div>
+    </section>
+
+    <section class="section page-width">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">FLAGSHIP PRODUCT</p>
+          <h2>TolerCAD</h2>
+        </div>
+        <a class="text-link" href={withBase("product")}>Workflow and benchmarks <span aria-hidden="true">→</span></a>
+      </div>
+      <figure class="product-shot">
+        <img
+          src={withBase("images/toler-cad-workspace-parameters.png")}
+          alt="TolerCAD workspace with a 3D plate preview and editable Parameters panel"
+          width="2880"
+          height="1800"
+          loading="eager"
+        />
+        <figcaption>
+          Scripted UI-test capture with a mock CAD backend; provider and cost labels are test-fixture data.
+          Verified benchmark renders on the product page come from print-pack STLs replayed on FreeCAD.
+        </figcaption>
+      </figure>
+      <div class="capability-grid">
+        <article><span class="index-label">01 / KERNEL</span><h3>Verified FreeCAD B-Rep</h3><p>Measure the solid the kernel built; do not infer geometry from a prompt.</p></article>
+        <article><span class="index-label">02 / SOLVER</span><h3>Deterministic sketch solver</h3><p>Typed callouts become checked dimensions and constraints before a part is built.</p></article>
+        <article><span class="index-label">03 / DFM</span><h3>PrusaSlicer 2.9.7</h3><p>Real dry-run slice estimates accompany deterministic wall and overhang checks.</p></article>
+      </div>
+    </section>
+
+    <section class="section section--tint">
+      <div class="page-width">
+        <p class="eyebrow">ENGINEERING PRINCIPLES</p>
+        <h2>Make the numbers belong to code.</h2>
+        <div class="principle-grid">
+          <article><span class="index-label">01</span><h3>Deterministic math ownership</h3><p>The model describes intent; code parses dimensions, places features, and rebuilds parameters without another model call.</p></article>
+          <article><span class="index-label">02</span><h3>Real-kernel verification</h3><p>FreeCAD and OpenCASCADE validate B-Rep solids. A mock engine supports tests, but it is never presented as a kernel result.</p></article>
+          <article><span class="index-label">03</span><h3>Radical benchmark honesty</h3><p>Results are tied to the model, run count, and engine. Variable live-model success stays variable in the report.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section page-width" id="founder-contact">
+      <div class="contact-panel">
+        <div>
+          <p class="eyebrow">BUILT BY / CONTACT</p>
+          <h2>For engineering teams that ship hardware.</h2>
+          <p>Open-source engineering work for recruiters, mechanical teams, and developers building reliable local-first tools.</p>
+        </div>
+        <div class="contact-links">
+          <a href="https://github.com/tolerium/tolercad" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/tolerium/tolercad/blob/main/docs/WHITE_PAPER.md" target="_blank" rel="noopener noreferrer">White Paper <span aria-hidden="true">↗</span></a>
+          <a href="https://huggingface.co/spaces/AMIXXM/Dana" target="_blank" rel="noopener noreferrer">Legacy Live Demo <span aria-hidden="true">↗</span></a>
+          <div class="founder-placeholder"><span>Founder links</span><code>{founderLinks}</code></div>
+        </div>
+      </div>
+      <p class="fine-print">The hosted Hugging Face demo is a legacy deployment using the mock CAD engine; it does not run FreeCAD.</p>
+    </section>
   </main>
-  <SiteFooter />
 </BaseLayout>
