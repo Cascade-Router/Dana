@@ -131,6 +131,23 @@ class ScriptedProvider:
         tasks, calls, reply = next(
             (s for key, s in SCRIPTS.items() if key in text), ([], [], "Hello from the scripted model.")
         )
+        if os.environ.get("TOLERCAD_CAPTURE_ASSETS") == "1" and "plate" in text:
+            tasks = [{
+                "description": "Build and export the chamfered plate",
+                "expected_tools": [
+                    "create_freecad_box",
+                    "perform_freecad_edge_operation",
+                    "export_freecad_model",
+                ],
+            }]
+            calls = [
+                *calls,
+                ("export_freecad_model", {
+                    "format": "stl",
+                    "target_objects": ["Plate"],
+                    "filename": "toler-cad-showcase",
+                }),
+            ]
         sequence: list[tuple[str, dict[str, Any]]] = []
         if calls:
             sequence = [

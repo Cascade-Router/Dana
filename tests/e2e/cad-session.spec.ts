@@ -1,4 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 
 /**
  * A whole CAD session in the browser, against tests/e2e/mock_backend.py: the
@@ -13,6 +15,23 @@ import { expect, type Page, test } from "@playwright/test";
 const API_BASE = "http://127.0.0.1:8765";
 const PLATE_REPLY =
   "Built a 60 x 40 x 5 mm plate and chamfered its top edges by 1 mm. Every dimension is editable in the Parameters tab.";
+const CAPTURE_ASSETS = process.env.TOLERCAD_CAPTURE_ASSETS === "1";
+const ASSET_DIR = resolve(process.cwd(), "../website/public/images");
+
+if (CAPTURE_ASSETS) {
+  test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+}
+
+async function captureAsset(page: Page, filename: string): Promise<void> {
+  if (!CAPTURE_ASSETS) return;
+  await mkdir(ASSET_DIR, { recursive: true });
+  await page.addStyleTag({ content: ".mesh-history-picker { display: none !important; }" });
+  await page.screenshot({
+    path: resolve(ASSET_DIR, filename),
+    animations: "disabled",
+    scale: "device",
+  });
+}
 
 type Session = { consoleErrors: string[]; sentFrames: string[]; openedUrls: () => Promise<string[]> };
 
@@ -52,7 +71,7 @@ async function openCadSession(page: Page): Promise<Session> {
 }
 
 async function send(page: Page, text: string): Promise<void> {
-  await page.getByPlaceholder("Ask Dana to do something...").fill(text);
+  await page.getByPlaceholder("Ask TolerCAD to do something...").fill(text);
   await page.getByRole("button", { name: "Send" }).click();
 }
 
@@ -128,6 +147,7 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   await expect(bar.getByRole("button", { name: "Macro .py" })).toBeEnabled();
 
   await expectInspectorTabsFit(page);
+  await page.getByRole("button", { name: /Parameters/ }).first().click();
 
   // --- DFM chip (Phase 18): live after the geometry calls, and clickable ---
   const dfmChip = bar.getByRole("button", { name: /^DFM / });
@@ -143,15 +163,19 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
     "60 x 40 x 5 mm in 220 x 220 x 250 mm"
   );
   await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Minimum wall" })).toContainText(/mm at \(/);
+  const slicerCheck = drawer.locator(".deliverables-bar__dfm-check", { hasText: "Slicer dry run" });
+  await expect(slicerCheck).toContainText(/prusa:.*\d+ min,.*g/i);
   const drawerBox = (await drawer.boundingBox())!;
   const viewport = page.viewportSize()!;
   expect(drawerBox.x).toBeGreaterThanOrEqual(0);
   expect(drawerBox.x + drawerBox.width).toBeLessThanOrEqual(viewport.width);
+  await captureAsset(page, "toler-cad-dfm-breakdown.png");
   await dfmChip.click();
   await expect(drawer).toBeHidden();
 
   // --- Parameters tab: units, dressup warning, edit, Apply & Rebuild ---
   await page.getByRole("button", { name: /Parameters/ }).first().click();
+  await captureAsset(page, "toler-cad-workspace-parameters.png");
   // A name prefix: the warning icon's label is part of the input's accessible name.
   const length = page.getByRole("spinbutton", { name: /^Plate\.length/ });
   await expect(length).toHaveValue("60");
@@ -168,6 +192,7 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   expect(session.sentFrames.some((f) => f.includes('"type":"rebuild"'))).toBe(true);
   // The rebuild re-ran the DFM gate: the drawer shows the new size.
   await dfmChip.click();
+  await expect(drawer).toBeVisible();
   await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Build volume" })).toContainText(
     "80 x 40 x 5 mm in 220 x 220 x 250 mm"
   );
@@ -176,7 +201,7 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   // --- Reset to the agent's design: the changed field shows its baseline,
   // one click rebuilds back to it, still for 0 tokens ---
   await expect(page.locator(".parameters-tab__was").first()).toHaveText("was 60 mm");
-  const resetAll = page.getByRole("button", { name: /Reset all to Dana's design \(1 changed, 0 tokens\)/ });
+  const resetAll = page.getByRole("button", { name: /Reset all to TolerCAD's design \(1 changed, 0 tokens\)/ });
   await expect(resetAll).toBeEnabled();
   await resetAll.click();
   await expect(length).toHaveValue("60", { timeout: 30_000 });

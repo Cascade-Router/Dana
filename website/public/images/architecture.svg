@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1370" role="img" aria-labelledby="title description">
+  <title id="title">TolerCAD deterministic CAD pipeline</title>
+  <desc id="description">Chat or sketch flows through a typed constraint graph, deterministic Python solver, headless FreeCAD B-Rep, PrusaSlicer DFM gate, and STEP or STL exports with zero-LLM UI edits.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="8" refY="6" orient="auto" markerUnits="strokeWidth">
+      <path d="M1 1 9 6 1 11" fill="none" stroke="#147d78" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+    </marker>
+    <style>
+      .stage { fill: #fbfcfa; stroke: #b8c8c4; stroke-width: 2; }
+      .stage-final { fill: #12363a; stroke: #12363a; }
+      .number { fill: #147d78; }
+      .number-final { fill: #8fd4c9; }
+      .heading { fill: #142a30; font: 700 29px system-ui, sans-serif; }
+      .heading-final { fill: #fff; font: 700 29px system-ui, sans-serif; }
+      .detail { fill: #53676b; font: 400 18px system-ui, sans-serif; }
+      .detail-final { fill: #d3e6e2; font: 400 18px system-ui, sans-serif; }
+      .index { fill: #fff; font: 700 17px system-ui, sans-serif; text-anchor: middle; }
+      .index-final { fill: #12363a; font: 700 17px system-ui, sans-serif; text-anchor: middle; }
+      .flow { fill: none; stroke: #147d78; stroke-width: 3; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <g>
+    <rect class="stage" x="75" y="50" width="650" height="156" rx="8"/>
+    <circle class="number" cx="127" cy="104" r="20"/>
+    <text class="index" x="127" y="110">1</text>
+    <text class="heading" x="164" y="107">Chat / Sketch</text>
+    <text class="detail" x="164" y="148">Intent enters as a prompt or drawing</text>
+  </g>
+  <path class="flow" d="M400 212v46"/>
+  <g>
+    <rect class="stage" x="75" y="270" width="650" height="156" rx="8"/>
+    <circle class="number" cx="127" cy="324" r="20"/>
+    <text class="index" x="127" y="330">2</text>
+    <text class="heading" x="164" y="327">Typed Constraint Graph</text>
+    <text class="detail" x="164" y="368">Callout text is validated before geometry</text>
+  </g>
+  <path class="flow" d="M400 432v46"/>
+  <g>
+    <rect class="stage" x="75" y="490" width="650" height="156" rx="8"/>
+    <circle class="number" cx="127" cy="544" r="20"/>
+    <text class="index" x="127" y="550">3</text>
+    <text class="heading" x="164" y="547">Deterministic Python Solver</text>
+    <text class="detail" x="164" y="588">Code owns dimensions, placement, and checks</text>
+  </g>
+  <path class="flow" d="M400 652v46"/>
+  <g>
+    <rect class="stage" x="75" y="710" width="650" height="156" rx="8"/>
+    <circle class="number" cx="127" cy="764" r="20"/>
+    <text class="index" x="127" y="770">4</text>
+    <text class="heading" x="164" y="767">Headless FreeCAD B-Rep</text>
+    <text class="detail" x="164" y="808">OpenCASCADE rebuilds and verifies the solid</text>
+  </g>
+  <path class="flow" d="M400 872v46"/>
+  <g>
+    <rect class="stage" x="75" y="930" width="650" height="156" rx="8"/>
+    <circle class="number" cx="127" cy="984" r="20"/>
+    <text class="index" x="127" y="990">5</text>
+    <text class="heading" x="164" y="987">PrusaSlicer DFM Gate</text>
+    <text class="detail" x="164" y="1028">Wall, overhang, build-volume, and slice checks</text>
+  </g>
+  <path class="flow" d="M400 1092v46"/>
+  <g>
+    <rect class="stage-final" x="75" y="1150" width="650" height="156" rx="8"/>
+    <circle class="number-final" cx="127" cy="1204" r="20"/>
+    <text class="index-final" x="127" y="1210">6</text>
+    <text class="heading-final" x="164" y="1207">STEP / STL + Zero-LLM UI Edits</text>
+    <text class="detail-final" x="164" y="1248">Deliverables stay editable through deterministic rebuilds</text>
+  </g>
+</svg>
