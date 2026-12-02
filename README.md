@@ -12,7 +12,20 @@ The internal Python package remains `dana` in v1.0 for stability; public brandin
 |---|---|
 | **Stack** | Python 3.11 · FastAPI + WebSockets · React/TypeScript (Tauri desktop shell) · FreeCAD (headless `FreeCADCmd`) · Ollama · Jinja2 |
 | **Models** | Cloud: DeepSeek (primary), Gemini, OpenRouter, Groq · Local: `qwen2.5-coder:14b` (tools), `qwen2.5vl:7b` (vision) |
-| **Tests** | 1,983 pytest cases, blocking in CI, no live model or GPU needed · Playwright UI tests against a mock backend · a 12-case live-model benchmark run by hand |
+| **Tests** | 2,052 pytest tests passing (3 skipped) in the latest full local run, blocking in CI, no live model or GPU needed · Playwright UI tests against a mock backend · a 12-case live-model benchmark run by hand |
+
+---
+
+## New in v1.1: brand-agnostic print readiness and `.3MF` plate packing
+
+All four benchmark parts have now been printed on a Prusa MK4S in 0.20 mm PLA (photos on the [product page](https://tolerium.github.io/tolercad/product); caliper measurements not logged yet). v1.1 turns what that print run taught into code, with no LLM call and no tool-schema growth:
+
+- **Printer and material profiles** ([`profiles.py`](dana/plugins/manufacturing/profiles.py)): six bundled printers (Prusa MK4S, Bambu P1S/X1C and A1 mini, Voron 2.4, UltiMaker S7, generic Marlin) and five materials, plus your own JSON/YAML profiles. Printers are ranked per part by bed fit, enclosure need and time cap.
+- **Print readiness** ([`readiness.py`](dana/plugins/manufacturing/readiness.py), [`slicer_backends.py`](dana/plugins/manufacturing/slicer_backends.py)): time, filament, cost, supports (an overhang's reach from what it builds on), brim and an orientation hint. Each estimate says whether a real slicer verified it or it is analytical (within 2.0 % of real MK4S slices on the four parts).
+- **Plate packing** ([`plate_packer.py`](dana/plugins/manufacturing/plate_packer.py)): parts are packed onto the fewest plates that fit the bed and an optional per-job time cap (e.g. a 2-hour library limit) and written as standard `.3MF`. G-code is exported only after you confirm the exact machine, and only through a real slicer.
+- **In the app:** a Print Readiness card in the DFM drawer, backed by `/api/manufacturing/*`; switching printer, material or layer sends no WebSocket frame. From the shell: `python scripts/print_readiness.py check|recommend|pack`.
+
+Full notes: [`docs/launch/RELEASE_v1.1.0.md`](docs/launch/RELEASE_v1.1.0.md).
 
 ---
 
@@ -69,7 +82,7 @@ What a chat session gives you besides the conversation:
 
 **Solution** ([`.github/workflows/build.yml`](.github/workflows/build.yml)):
 
-- **Full pytest suite as a blocking job:** 1,983 tests. It runs on Python 3.12 under `xvfb`, with `--strict-markers` and a per-test timeout. Failures are parsed out of the JUnit XML into GitHub `::error` annotations, so they show on the PR without opening the log.
+- **Full pytest suite as a blocking job:** 2,052 tests passed and 3 skipped in the latest full local run (JUnit XML). It runs on Python 3.12 under `xvfb`, with `--strict-markers` and a per-test timeout. Failures are parsed out of the JUnit XML into GitHub `::error` annotations, so they show on the PR without opening the log.
 - **Space smoke test.** It imports `app.py` from the exact payload `deploy/stage_space.sh` ships, with the pinned Gradio version.
 - **Frontend build.** It runs the same `tsc && vite build` that Vercel runs.
 - **Gated deploy.** The Hugging Face sync runs on `workflow_run` only after Build succeeds.

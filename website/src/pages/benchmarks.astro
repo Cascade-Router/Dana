@@ -49,6 +49,12 @@ import BaseLayout from "../layouts/BaseLayout.astro";
           <article><strong>9 PASS</strong><span>DFM pass; 3 warn; 0 fail</span></article>
           <article><strong>0</strong><span>slicer stability warnings across those parts</span></article>
         </div>
+        <p class="eyebrow">PRINT READINESS CALIBRATION / V1.1</p>
+        <div class="proof-cards">
+          <article><strong>≤ 2.0%</strong><span>analytical time error vs real Prusa MK4S slices of the 4 print-pack parts (≤ 4.8% on grams)</span></article>
+          <article><strong>2 plates</strong><span>for the 4 parts under a 110-minute cap; PrusaSlicer sliced them in place at 97.5 and 80.7 min</span></article>
+          <article><strong>0</strong><span>tool-schema tokens added; switching printers sends no WebSocket frame</span></article>
+        </div>
         <p class="section-copy">The DFM gate warns on three known-good parts: two for overhang (5.7% cable-clamp roof; 3.8% under mounting-plate fillets) and one for the enclosure's 1 mm lip. PrusaSlicer reported no stability issues on any of the twelve. Estimates use default slicer settings. The four print-pack parts (plate, clamp, enclosure, filleted plate) have since been printed on a Prusa MK4S in PLA, but caliper measurements are not logged yet, so the wall and overhang thresholds remain uncalibrated against measured parts.</p>
       </div>
     </section>

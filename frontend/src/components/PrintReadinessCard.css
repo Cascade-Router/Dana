@@ -40,6 +40,11 @@
   align-items: end;
 }
 
+/* Printer names ("Bambu Lab P1S / X1C") need more room than the material or layer. */
+.print-ready__controls {
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+
 .print-ready__controls label,
 .print-ready__export label {
   display: grid;

@@ -16,8 +16,9 @@ without an LLM:
   horizontal hole over about 17 mm across. A region with no anchor, and a body
   that doesn't touch the bed, need support outright. Regions are labelled
   flat, arch (sloped both ways) or ledge (sloped one way). All
-  four print-pack parts printed without supports and pass (the clamp's 10.6 mm
-  side bore reaches 3.5 mm); a 15 mm cantilever is flagged;
+  four print-pack parts, printed on a Prusa MK4S, pass (the clamp's 10.6 mm
+  side bore reaches 3.5 mm); PrusaSlicer also reports no stability issue on
+  them without supports. A 15 mm cantilever is flagged;
 * does it want a brim, from the bed contact (area, the convex hull's narrowest
   width, its height-to-width ratio and the tip-over margin from
   ``stability.py``) and the material's warp risk;

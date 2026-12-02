@@ -22,6 +22,12 @@ if (CAPTURE_ASSETS) {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 }
 
+// Every test here drives a full session against the ONE shared mock backend
+// (rebuilds, mesh rewrites, plate exports). Run in parallel they raced: about
+// one run in two lost a rebuild wait or got ERR_CONTENT_LENGTH_MISMATCH on a
+// mesh being rewritten. Serial keeps the other spec files parallel.
+test.describe.configure({ mode: "serial" });
+
 async function captureAsset(page: Page, filename: string): Promise<void> {
   if (!CAPTURE_ASSETS) return;
   await mkdir(ASSET_DIR, { recursive: true });
@@ -173,6 +179,7 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   const filamentPill = readiness.locator(".print-ready__pill", { hasText: "Filament" });
   await expect(filamentPill).toContainText(/\d+\.\d g/, { timeout: 15_000 });
   const gramsBefore = Number.parseFloat((await filamentPill.locator("strong").innerText()).replace(" g", ""));
+  await readiness.scrollIntoViewIfNeeded();
   await captureAsset(page, "toler-cad-dfm-breakdown.png");
   await dfmChip.click();
   await expect(drawer).toBeHidden();

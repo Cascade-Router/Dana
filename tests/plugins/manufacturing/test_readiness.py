@@ -139,7 +139,7 @@ def test_orientation_hint_only_when_supports_are_needed(mk4s) -> None:
 
 @pytest.mark.skipif(not (PRINT_PACK / "t2_cable_clamp.stl").is_file(), reason="print pack STLs are local-only")
 @pytest.mark.parametrize("part", ["t1_mounting_plate", "t2_cable_clamp", "t2_enclosure", "t3_hole_spacing_fillets"])
-def test_print_pack_parts_printed_without_supports_pass(part, mk4s) -> None:
+def test_printed_print_pack_parts_need_no_supports(part, mk4s) -> None:
     r = R.evaluate_readiness(PRINT_PACK / f"{part}.stl", mk4s, P.BUNDLED_MATERIALS[0], estimate_mode="analytical")
     assert r.status == "ready", r.warnings
     assert not r.supports["needed"] and not r.brim["recommended"] and r.orientation_hint is None

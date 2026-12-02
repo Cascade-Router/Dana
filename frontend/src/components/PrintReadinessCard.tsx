@@ -188,11 +188,11 @@ export function PrintReadinessCard({ sessionId, mesh }: Props) {
               </select>
             </label>
             <label>
-              Layer
+              Layer (mm)
               <select aria-label="Layer height" value={layer} onChange={(e) => setLayer(Number(e.target.value))} disabled={!profiles}>
                 {(profiles?.layer_heights_mm ?? [0.12, 0.2, 0.28]).map((h) => (
                   <option key={h} value={h}>
-                    {h.toFixed(2)} mm
+                    {h.toFixed(2)}
                   </option>
                 ))}
               </select>

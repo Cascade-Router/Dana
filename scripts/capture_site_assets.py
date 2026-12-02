@@ -169,6 +169,12 @@ def _verify_images(paths: list[Path], expected_size: tuple[int, int] | None = No
             print(f"{path.name}: {image.width}x{image.height}, {path.stat().st_size:,} bytes")
 
 
+HEADLINE = ("Deterministic AI", "for Mechanical CAD", "& Manufacturing")
+SUBTITLE = "Python owns dimensions, geometry\nchecks, print readiness and\nzero-LLM parameter rebuilds."
+# The screenshot panel starts at x=480; text must end left of it.
+OG_TEXT_MAX_RIGHT_PX = 470
+
+
 def _generate_og_card() -> Path:
     source = IMAGE_DIR / SCREENSHOTS[0]
     if not source.is_file():
@@ -177,7 +183,7 @@ def _generate_og_card() -> Path:
     image = Image.new("RGB", (1200, 630), "#f1f3ef")
     draw = ImageDraw.Draw(image)
     try:
-        bold = ImageFont.truetype("arialbd.ttf", 46)
+        bold = ImageFont.truetype("arialbd.ttf", 38)
         medium = ImageFont.truetype("arialbd.ttf", 17)
         regular = ImageFont.truetype("arial.ttf", 21)
         small = ImageFont.truetype("arial.ttf", 14)
@@ -188,17 +194,17 @@ def _generate_og_card() -> Path:
     draw.text((74, 62), "T", fill="#ffffff", font=medium)
     draw.text((116, 61), "TOLERIUM  /  ENGINEERING LAB", fill="#53676b", font=medium)
     draw.text((62, 148), "Deterministic AI", fill="#142a30", font=bold)
-    draw.text((62, 205), "for Mechanical CAD", fill="#142a30", font=bold)
-    draw.text((62, 262), "& Manufacturing", fill="#142a30", font=bold)
-    draw.text((64, 350), "TolerCAD", fill="#147d78", font=medium)
+    draw.text((62, 196), "for Mechanical CAD", fill="#142a30", font=bold)
+    draw.text((62, 244), "& Manufacturing", fill="#142a30", font=bold)
+    draw.text((64, 330), "TolerCAD v1.1", fill="#147d78", font=medium)
     draw.multiline_text(
-        (64, 382),
-        "Python owns dimensions, geometry checks,\\nand zero-LLM parameter rebuilds.",
+        (64, 362),
+        SUBTITLE,
         fill="#53676b",
         font=regular,
         spacing=7,
     )
-    draw.text((64, 500), "MOCK UI CAPTURE  ·  VERIFIED FREECAD PARTS", fill="#53676b", font=small)
+    draw.text((64, 500), "MOCK UI CAPTURE  ·  4 PARTS PRINTED IN PLA", fill="#53676b", font=small)
     draw.line((64, 544, 420, 544), fill="#147d78", width=3)
 
     with Image.open(source) as screenshot:
@@ -213,6 +219,12 @@ def _generate_og_card() -> Path:
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, *preview.size), radius=12, fill=255)
     image.paste(preview, (480, 90), mask)
 
+    widest = max(
+        *(draw.textbbox((62, 0), line, font=bold)[2] for line in HEADLINE),
+        draw.multiline_textbbox((64, 0), SUBTITLE, font=regular, spacing=7)[2],
+    )
+    if widest > OG_TEXT_MAX_RIGHT_PX:
+        raise ValueError(f"og-card text runs under the screenshot (right edge {widest} px)")
     output = IMAGE_DIR / "og-card.png"
     image.save(output, optimize=True)
     return output

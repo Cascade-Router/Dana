@@ -90,14 +90,20 @@ const parts = [
         </figure>
         <div class="dfm-feature">
           <figure class="dfm-feature__image">
-            <img src={withBase("images/toler-cad-dfm-breakdown.png")} alt="DFM breakdown drawer listing B-Rep, mesh, wall thickness, overhang, build volume, and PrusaSlicer checks" width="2880" height="1800" loading="lazy" />
-            <figcaption>DFM drawer from a scripted UI test; PrusaSlicer dry-run result: 33 min, 8.33 g.</figcaption>
+            <img src={withBase("images/toler-cad-dfm-breakdown.png")} alt="DFM breakdown drawer listing B-Rep, mesh, wall thickness, overhang, build volume and PrusaSlicer checks, with the Print Readiness card below" width="2880" height="1800" loading="lazy" />
+            <figcaption>DFM drawer from a scripted UI test. The DFM gate's dry run (33 min, 8.33 g) uses PrusaSlicer's default profile; the Print Readiness card's 17 min is an analytical Prusa MK4S estimate and is labelled as one.</figcaption>
           </figure>
           <div>
             <p class="eyebrow">DFM / ITEMIZED</p>
             <h3>Every check has a result you can inspect.</h3>
             <p>The drawer shows B-Rep validity, solid count, mesh closure, minimum wall, overhang share, build volume, and the slicer estimate—not a single opaque “printable” badge.</p>
+            <p>Below it, the v1.1 Print Readiness card re-checks the part for the printer, material and layer height you pick: time, filament, supports and brim, each with its reason, and a badge that says whether a real slicer verified the numbers or they are an analytical estimate. Switching sends no WebSocket frame and makes no LLM call.</p>
           </div>
+        </div>
+        <div class="capability-grid">
+          <article><span class="index-label">V1.1 / PROFILES</span><h3>Six printers, any brand</h3><p>Prusa MK4S, Bambu P1S/X1C and A1 mini, Voron 2.4, UltiMaker S7 and a generic Marlin bed slinger, plus your own JSON/YAML profiles, ranked for each part by bed fit, enclosure need and time cap.</p></article>
+          <article><span class="index-label">V1.1 / PLATES</span><h3>.3MF plates under a time cap</h3><p>Parts are packed deterministically onto the fewest plates that fit the bed and a per-job limit such as a 2-hour makerspace cap, then written as standard .3MF files any slicer opens.</p></article>
+          <article><span class="index-label">V1.1 / G-CODE</span><h3>G-code only when you confirm</h3><p>Export waits for “I confirm this matches my exact printer, nozzle, and material”, and runs only with a real slicer that has presets for that machine. TolerCAD never writes G-code itself.</p></article>
         </div>
       </div>
     </section>
