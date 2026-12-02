@@ -5,6 +5,7 @@ import { withBase } from "../utils/withBase";
 const parts = [
   {
     id: "t1_mounting_plate",
+    photo: { width: 845, height: 634 },
     name: "Mounting plate",
     dimensions: "100 × 60 × 5 mm",
     status: "PASS",
@@ -15,6 +16,7 @@ const parts = [
   },
   {
     id: "t2_cable_clamp",
+    photo: { width: 960, height: 720 },
     name: "Cable clamp",
     dimensions: "50 × 20 × 15 mm",
     status: "WARN",
@@ -25,6 +27,7 @@ const parts = [
   },
   {
     id: "t2_enclosure",
+    photo: { width: 960, height: 720 },
     name: "Enclosure",
     dimensions: "80 × 60 × 33 mm",
     status: "WARN",
@@ -35,6 +38,7 @@ const parts = [
   },
   {
     id: "t3_hole_spacing_fillets",
+    photo: { width: 960, height: 720 },
     name: "Hole spacing + fillets",
     dimensions: "120 × 50 × 8 mm",
     status: "WARN",
@@ -100,13 +104,22 @@ const parts = [
 
     <section class="section page-width">
       <div class="section-heading">
-        <div><p class="eyebrow">FOUR VERIFIED PRINT-PACK PARTS</p><h2>Geometry and slicer estimates, side by side.</h2></div>
-        <p class="fine-print">FreeCAD B-Rep dimensions; PrusaSlicer 2.9.7 default-profile dry runs.</p>
+        <div><p class="eyebrow">FOUR VERIFIED PRINT-PACK PARTS</p><h2>CAD geometry next to the physical print.</h2></div>
+        <p class="fine-print">FreeCAD B-Rep dimensions; PrusaSlicer 2.9.7 default-profile dry runs; every part printed on a Prusa MK4S in PLA.</p>
       </div>
       <div class="part-grid">
         {parts.map((part) => (
           <article class="part-card">
-            <img src={withBase(`images/${part.id}.png`)} alt={`Studio render of verified ${part.name} print-pack STL`} width="1600" height="1200" loading="lazy" />
+            <div class="part-card__media">
+              <figure>
+                <img src={withBase(`images/${part.id}.png`)} alt={`Studio render of verified ${part.name} print-pack STL`} width="1600" height="1200" loading="lazy" />
+                <figcaption>CAD render</figcaption>
+              </figure>
+              <figure>
+                <img src={withBase(`images/prints/${part.id}_print.jpg`)} alt={`Photo of the ${part.name} printed in PLA on a Prusa MK4S`} width={part.photo.width} height={part.photo.height} loading="lazy" />
+                <figcaption>Printed on Prusa MK4S · 0.20 mm PLA</figcaption>
+              </figure>
+            </div>
             <div class="part-card__body">
               <div class="part-card__title"><h3>{part.name}</h3><span class={`status ${part.statusClass}`}>{part.status}</span></div>
               <p class="part-dimensions">{part.dimensions}</p>
@@ -119,7 +132,7 @@ const parts = [
           </article>
         ))}
       </div>
-      <p class="fine-print note">These are slicer estimates, not measured prints. PrusaSlicer reported no print-stability issues on the 12-part calibration set; the DFM warnings remain in place pending physical measurements.</p>
+      <p class="fine-print note">All four parts have been physically printed on a Prusa MK4S in PLA. Times and filament are PrusaSlicer default-profile estimates, not measured print times. Caliper measurements against the nominal dimensions (<code>CALIPER_CHECKLIST.md</code>) have not been logged yet, so the DFM wall and overhang warnings stay in place until they are.</p>
     </section>
 
     <section class="section section--tint">

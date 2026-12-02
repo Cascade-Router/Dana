@@ -35,7 +35,7 @@ Evidence and limits are both public:
 - 12/12 scripted reference solutions pass on real FreeCAD.
 - The Phase 17 live-model benchmark scored 11/24 case-runs; five cases changed outcome between runs.
 - RC4 local smoke runs sent 0/71 calls off-machine; each tested Qwen size passed 1/3 cases.
-- PrusaSlicer 2.9.7 sliced all 12 calibration parts, but none has been physically printed yet.
+- PrusaSlicer 2.9.7 sliced all 12 calibration parts. The four print-pack parts have been printed on a Prusa MK4S in PLA; caliper measurements are not logged yet.
 
 The repo is AGPL-3.0. The `dana` Python package and `DANA_*` configuration remain unchanged for v1.0 stability.
 
@@ -52,7 +52,7 @@ Founder/contact: Amirhosein Mohaddesi — https://www.linkedin.com/in/amohaddesi
 
 I’m sharing TolerCAD, an AGPL-3.0 project that uses a language model to propose CAD operations while deterministic Python parses dimensions, rebuilds parameters, and checks geometry in FreeCAD.
 
-For FreeCAD users: the DFM report is a gate, not a claim that every warning means a print failure. PrusaSlicer 2.9.7 sliced all 12 reference parts; it reported no stability warnings, while the gate warns on three parts. I have not physically printed these parts yet, so the thresholds still need caliper-backed validation.
+For FreeCAD users: the DFM report is a gate, not a claim that every warning means a print failure. PrusaSlicer 2.9.7 sliced all 12 reference parts; it reported no stability warnings, while the gate warns on three parts. I have printed the four print-pack parts on a Prusa MK4S in PLA, but I have not logged caliper measurements yet, so the thresholds still need caliper-backed validation.
 
 For local-model users: the RC4 air-gap audit recorded 0 of 71 calls off-machine with an 8 GB RTX 2080 SUPER and local Qwen models. Each model passed 1 of 3 real-FreeCAD smoke cases, so this is not a claim that small local models are reliable at CAD.
 

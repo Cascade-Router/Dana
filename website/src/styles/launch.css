@@ -545,10 +545,35 @@ code {
   overflow: hidden;
 }
 
-.part-card > img {
+.part-card__media {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+
+.part-card__media figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.part-card__media figure + figure {
+  border-left: 1px solid var(--line);
+}
+
+.part-card__media img {
+  display: block;
   width: 100%;
   height: auto;
-  border-bottom: 1px solid var(--line);
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.part-card__media figcaption {
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.74rem;
+  line-height: 1.3;
 }
 
 .part-card__body {
