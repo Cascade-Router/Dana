@@ -44,9 +44,11 @@ _FREECAD_EXPORT_DIR = DANA_WORKSPACE / "exports"
 _AGENT_EXPORT_DIR = AGENT_WORKSPACE_DIR / "exports"
 
 # Lowercase (matched against suffix.lower()). .pdf/.svg/.dxf: 2D blueprints;
-# .csv: BOM; .py/.fcmacro: the session's replayable FreeCAD macro.
+# .csv: BOM; .py/.fcmacro: the session's replayable FreeCAD macro; .3mf/.gcode:
+# dana.api.manufacturing's packed plates and confirmed G-code.
 _ARTIFACT_EXTENSIONS = frozenset(
-    {".step", ".stp", ".stl", ".fcstd", ".urdf", ".glb", ".obj", ".svg", ".pdf", ".dxf", ".csv", ".py", ".fcmacro"}
+    {".step", ".stp", ".stl", ".fcstd", ".urdf", ".glb", ".obj", ".svg", ".pdf", ".dxf", ".csv", ".py", ".fcmacro",
+     ".3mf", ".gcode"}
 )
 
 # Throwaway-intermediate marker: dana.plugins.freecad.engine.export_mesh_stl
@@ -102,6 +104,9 @@ _MEDIA_TYPES = {
     ".csv": "text/csv",
     ".py": "text/x-python",
     ".fcmacro": "text/x-python",
+    # dana.api.manufacturing: packed build plates and opt-in sliced G-code.
+    ".3mf": "model/3mf",
+    ".gcode": "text/x-gcode",
 }
 
 

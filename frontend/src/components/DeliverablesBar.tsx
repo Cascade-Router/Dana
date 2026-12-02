@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveApiUrl } from "../lib/apiBase";
 import { resolveArtifactUrl, type CadArtifact } from "../lib/useCadArtifacts";
 import type { DfmReport, ServerEvent } from "../lib/useChatSocket";
+import { PrintReadinessCard } from "./PrintReadinessCard";
 import "./DeliverablesBar.css";
 
 // One-click access to what a session has produced — macro, STEP/STL,
@@ -180,6 +181,7 @@ export function DeliverablesBar({ sessionId, artifacts, log, onExportMacro, onSh
                   {finding}
                 </p>
               ))}
+              <PrintReadinessCard sessionId={sessionId} mesh={mesh} />
             </div>
           )}
         </div>

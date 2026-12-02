@@ -62,6 +62,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from dana.api import artifacts_registry  # noqa: E402
 from dana.api.cad import router as _cad_router  # noqa: E402
+from dana.api.manufacturing import router as _manufacturing_router  # noqa: E402
 from dana.api.models import router as _models_router  # noqa: E402
 from dana.api.sessions import (  # noqa: E402
     derive_title,
@@ -461,6 +462,7 @@ app.include_router(_workspace_router)
 app.include_router(_sessions_router)
 app.include_router(_system_router)
 app.include_router(_cad_router)
+app.include_router(_manufacturing_router)
 app.include_router(_models_router)
 
 

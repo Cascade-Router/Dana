@@ -116,6 +116,9 @@
 .deliverables-bar__dfm-drawer {
   min-width: 300px;
   max-width: min(420px, calc(100vw - 32px));
+  /* The Print Readiness card makes it taller than a small window. */
+  max-height: min(78vh, 720px);
+  overflow-y: auto;
 }
 
 .deliverables-bar__dfm-summary {

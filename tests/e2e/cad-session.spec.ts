@@ -169,6 +169,10 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   const viewport = page.viewportSize()!;
   expect(drawerBox.x).toBeGreaterThanOrEqual(0);
   expect(drawerBox.x + drawerBox.width).toBeLessThanOrEqual(viewport.width);
+  const readiness = drawer.getByRole("region", { name: "Print readiness" });
+  const filamentPill = readiness.locator(".print-ready__pill", { hasText: "Filament" });
+  await expect(filamentPill).toContainText(/\d+\.\d g/, { timeout: 15_000 });
+  const gramsBefore = Number.parseFloat((await filamentPill.locator("strong").innerText()).replace(" g", ""));
   await captureAsset(page, "toler-cad-dfm-breakdown.png");
   await dfmChip.click();
   await expect(drawer).toBeHidden();
@@ -196,6 +200,12 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   await expect(drawer.locator(".deliverables-bar__dfm-check", { hasText: "Build volume" })).toContainText(
     "80 x 40 x 5 mm in 220 x 220 x 250 mm"
   );
+  // ...and Print Readiness re-checked the rebuilt mesh: a longer plate needs more filament.
+  await expect
+    .poll(async () => Number.parseFloat((await filamentPill.locator("strong").innerText()).replace(" g", "")), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(gramsBefore * 1.2);
   await dfmChip.click();
 
   // --- Reset to the agent's design: the changed field shows its baseline,
@@ -219,6 +229,62 @@ test("a plate session streams its reply, fills the CostBar, exports a macro and 
   await expect(apply).toBeEnabled();
 
   expectNoConsoleErrors(session.consoleErrors);
+});
+
+test("the DFM drawer's Print Readiness card switches printers and exports a plate with 0 LLM calls", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const session = await openCadSession(page);
+  await send(page, "Build a 60 x 40 x 5 mm plate with a 1 mm chamfer on the top edges");
+  await expect(page.locator(".chat-panel__bubble--assistant", { hasText: PLATE_REPLY })).toHaveCount(1, {
+    timeout: 90_000,
+  });
+  const bar = page.locator(".deliverables-bar");
+  const dfmChip = bar.getByRole("button", { name: /^DFM / });
+  await expect(dfmChip).toBeVisible({ timeout: 15_000 });
+  await dfmChip.click();
+  const card = page.getByRole("dialog", { name: "DFM breakdown" }).getByRole("region", { name: "Print readiness" });
+
+  await expect(card.locator(".print-ready__status")).toHaveText("Ready", { timeout: 15_000 });
+  await expect(card.locator(".print-ready__badge")).toHaveText(/Analytical estimate|Slicer verified/);
+  for (const [pill, value] of [["Time", /\d+ min|\dh/], ["Filament", / g$/], ["Supports", "None"], ["Brim", "None"]]) {
+    await expect(card.locator(".print-ready__pill", { hasText: pill }).locator("strong")).toHaveText(value);
+  }
+
+  // Switching printer, material and layer is deterministic: no websocket traffic.
+  const framesBefore = session.sentFrames.length;
+  await card.getByLabel("Printer", { exact: true }).selectOption("bambu_a1_mini");
+  await card.getByLabel("Material", { exact: true }).selectOption("abs");
+  await expect(card.locator(".print-ready__note--warn", { hasText: "needs an enclosure" })).toBeVisible();
+  await card.getByLabel("Layer height", { exact: true }).selectOption("0.28");
+  await expect(card.locator(".print-ready__badge")).toHaveText("Analytical estimate");
+  await expect(card.locator(".print-ready__status")).toHaveText("Needs attention");
+  expect(session.sentFrames.length).toBe(framesBefore);
+
+  // Export .3MF Plate: two copies on the A1 mini, one downloadable plate.
+  await card.getByLabel("Quantity", { exact: true }).fill("2");
+  await card.getByRole("button", { name: "Export .3MF Plate" }).click();
+  await expect(card.getByRole("list", { name: "Packed plates" })).toContainText("Plate 1: 2 parts");
+  const plateUrl = (await session.openedUrls()).find((u) => u.includes(".3mf/download"))!;
+  const plate = await page.request.get(new URL(plateUrl, API_BASE).toString());
+  expect(plate.status()).toBe(200);
+  expect(plate.headers()["content-type"]).toBe("model/3mf");
+
+  // G-code stays locked until the user confirms the machine; with no slicer
+  // profile for the A1 mini the server refuses instead of inventing G-code.
+  const gcode = card.getByRole("button", { name: "Export .gcode (for selected printer)" });
+  await expect(gcode).toBeDisabled();
+  await card.getByLabel("I confirm this matches my exact printer, nozzle, and material").check();
+  await expect(gcode).toBeEnabled();
+  await gcode.click();
+  await expect(card.getByRole("status")).toContainText("never writes G-code without a real slicer");
+  expect(session.sentFrames.length).toBe(framesBefore);
+
+  const drawerBox = (await page.getByRole("dialog", { name: "DFM breakdown" }).boundingBox())!;
+  expect(drawerBox.x + drawerBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // The one expected console error is the browser logging that refusal's 503.
+  expectNoConsoleErrors(session.consoleErrors.filter((e) => !/status of 503/.test(e)));
 });
 
 test("an assembly session's BOM popover opens inside the viewport with its stats", async ({ page }) => {
