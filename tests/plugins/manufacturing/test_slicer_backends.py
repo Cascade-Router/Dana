@@ -1,0 +1,229 @@
+"""Slicer adapters: analytical fallback, PrusaSlicer/Orca adapters (scripted), labels."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import trimesh
+
+from dana.plugins.manufacturing import profiles as P
+from dana.plugins.manufacturing import slicer_backends as S
+
+PRINT_PACK = Path(__file__).resolve().parents[3] / "reports" / "print_pack"
+# Real PrusaSlicer 2.9.7 slices on 2026-12-02 (Original Prusa MK4S 0.4 nozzle,
+# 0.20mm STRUCTURAL @MK4S 0.4, Generic PLA @PGIS): (seconds, grams).
+SLICED_MK4S = {
+    "t1_mounting_plate": (2184, 18.67),
+    "t2_cable_clamp": (1290, 7.23),
+    "t2_enclosure": (4548, 31.57),
+    "t3_hole_spacing_fillets": (2664, 22.52),
+}
+
+
+@pytest.fixture()
+def mk4s(tmp_path: Path) -> P.PrinterProfile:
+    return P.get_printer("prusa_mk4s", tmp_path)
+
+
+@pytest.fixture()
+def pla(tmp_path: Path) -> P.MaterialProfile:
+    return P.get_material("pla", tmp_path)
+
+
+def _box_stl(tmp_path: Path, extents=(40, 30, 10)) -> Path:
+    path = tmp_path / "box.stl"
+    trimesh.creation.box(extents=extents).export(path)
+    return path
+
+
+def test_analytical_estimate_is_labelled_and_consistent(tmp_path, mk4s, pla) -> None:
+    est = S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="analytical")
+    assert est.estimate_source == S.ANALYTICAL and est.backend_name == "analytical"
+    assert est.print_time_s > 0 and est.filament_g > 0
+    assert est.filament_g == pytest.approx(est.filament_mm3 * 1.24 / 1000, rel=1e-3)
+    assert est.filament_m == pytest.approx(est.filament_mm3 / (3.14159265 * 0.875 ** 2) / 1000, abs=0.01)
+    assert est.material_cost_usd == pytest.approx(est.filament_g / 1000 * 20, abs=0.01)
+    d = est.to_dict()
+    assert d["print_time_label"] and d["print_time_min"] == round(est.print_time_s / 60, 1)
+
+
+def test_analytical_layer_height_and_material_order(tmp_path, mk4s, pla) -> None:
+    stl = _box_stl(tmp_path, (60, 60, 20))
+    fine = S.estimate(stl, mk4s, pla, P.quality_for_layer(0.12), mode="analytical")
+    std = S.estimate(stl, mk4s, pla, P.quality_for_layer(0.2), mode="analytical")
+    draft = S.estimate(stl, mk4s, pla, P.quality_for_layer(0.28), mode="analytical")
+    assert fine.print_time_s > std.print_time_s > draft.print_time_s
+    assert any("approximate" in n for n in fine.notes) and not std.notes
+    tpu = S.estimate(stl, mk4s, P.get_material("tpu", tmp_path), P.quality_for_layer(0.2), mode="analytical")
+    assert tpu.print_time_s > std.print_time_s
+    marlin = S.estimate(stl, P.get_printer("generic_marlin_220", tmp_path), pla, P.quality_for_layer(0.2),
+                        mode="analytical")
+    assert marlin.print_time_s > std.print_time_s and "calibrated on a Prusa MK4" in marlin.notes[0]
+    um = S.estimate(stl, P.get_printer("ultimaker_s7", tmp_path), pla, P.quality_for_layer(0.2), mode="analytical")
+    assert um.filament_m < std.filament_m  # 2.85 mm filament: fewer metres for the same volume
+
+
+@pytest.mark.skipif(not (PRINT_PACK / "t2_enclosure.stl").is_file(), reason="print pack STLs are local-only")
+@pytest.mark.parametrize("part", sorted(SLICED_MK4S))
+def test_analytical_matches_real_mk4s_slices(part, mk4s, pla) -> None:
+    est = S.estimate(PRINT_PACK / f"{part}.stl", mk4s, pla, P.quality_for_layer(0.2), mode="analytical")
+    seconds, grams = SLICED_MK4S[part]
+    assert est.print_time_s == pytest.approx(seconds, rel=0.05)
+    assert est.filament_g == pytest.approx(grams, rel=0.06)
+
+
+def test_auto_falls_back_to_analytical_with_reason(tmp_path, mk4s, pla, monkeypatch) -> None:
+    monkeypatch.setattr(S, "verified_backend_for", lambda printer, material: None)
+    est = S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="auto")
+    assert est.estimate_source == S.ANALYTICAL
+    assert est.notes[0].startswith("slicer not used (no installed slicer has profiles for Prusa MK4S")
+    with pytest.raises(S.SlicerUnavailable):
+        S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="slicer")
+    with pytest.raises(ValueError):
+        S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="guess")
+
+
+VENDOR_INI = """\
+[printer:*common*]
+bed_shape = 0x0,250x0,250x210,0x210
+gcode_flavor = marlin2
+
+[printer:Original Prusa MK4S 0.4 nozzle]
+inherits = *common*
+nozzle_diameter = 0.4
+printer_model = MK4S
+
+[print:*base*]
+perimeters = 2
+layer_height = 0.15
+
+[print:0.20mm STRUCTURAL @MK4S 0.4]
+inherits = *base*
+layer_height = 0.2
+compatible_printers_condition = printer_model=="MK4S"
+
+[filament:Generic PLA @PGIS]
+filament_density = 1.24
+"""
+
+
+def test_flatten_prusa_config_resolves_inherits_and_overrides_layer(tmp_path) -> None:
+    ini = tmp_path / "PrusaResearch.ini"
+    ini.write_text(VENDOR_INI, encoding="utf-8")
+    text, notes = S.flatten_prusa_config(ini, "Original Prusa MK4S 0.4 nozzle", "0.20mm STRUCTURAL @MK4S 0.4",
+                                         "Generic PLA @PGIS", 0.28)
+    cfg = dict(line.split(" = ", 1) for line in text.splitlines())
+    assert cfg["bed_shape"] == "0x0,250x0,250x210,0x210" and cfg["perimeters"] == "2"
+    assert cfg["layer_height"] == "0.28" and "overridden to 0.28" in notes[0]
+    assert cfg["printer_settings_id"] == "Original Prusa MK4S 0.4 nozzle" and cfg["binary_gcode"] == "0"
+    assert "inherits" not in cfg and "compatible_printers_condition" not in cfg and "printer_model" not in cfg
+    with pytest.raises(S.SlicerUnavailable, match="no \\[print:missing\\]"):
+        S.flatten_prusa_config(ini, "Original Prusa MK4S 0.4 nozzle", "missing", "Generic PLA @PGIS", 0.2)
+
+
+def _fake_prusa(tmp_path, monkeypatch, header_printer: str) -> list[list[str]]:
+    exe = tmp_path / "prusa-slicer-console.exe"
+    exe.write_text("", encoding="utf-8")
+    profiles = tmp_path / "resources" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "PrusaResearch.ini").write_text(VENDOR_INI, encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run(command, capture_output, text, timeout, check):  # noqa: ARG001
+        calls.append(command)
+        out = Path(command[command.index("--output") + 1])
+        out.write_text(
+            "; estimated printing time (normal mode) = 1h 2m 3s\n; total filament used [g] = 12.40\n"
+            f"; filament used [cm3] = 10.00\n; printer_settings_id = {header_printer}\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(S.subprocess, "run", fake_run)
+    monkeypatch.setattr(S, "find_prusaslicer", lambda: str(exe))
+    monkeypatch.delenv(S.PRUSA_VENDOR_INI_ENV, raising=False)
+    return calls
+
+
+def test_prusa_backend_reports_slicer_verified(tmp_path, mk4s, pla, monkeypatch) -> None:
+    calls = _fake_prusa(tmp_path, monkeypatch, "Original Prusa MK4S 0.4 nozzle")
+    monkeypatch.setattr(S, "slicer_backends", lambda: [S.PrusaSlicerBackend(), S.OrcaSlicerBackend("")])
+    est = S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="auto")
+    assert est.estimate_source == S.SLICER_VERIFIED and est.backend_name == "prusaslicer"
+    assert est.print_time_s == 3723 and est.filament_g == 12.4 and est.filament_mm3 == 10000.0
+    assert est.details["printer_settings_id"] == "Original Prusa MK4S 0.4 nozzle"
+    assert calls[0][1] == "--load" and "--support-material" not in calls[0]
+
+
+def test_prusa_header_mismatch_is_never_called_verified(tmp_path, mk4s, pla, monkeypatch) -> None:
+    _fake_prusa(tmp_path, monkeypatch, "- default FFF -")
+    monkeypatch.setattr(S, "slicer_backends", lambda: [S.PrusaSlicerBackend()])
+    est = S.estimate(_box_stl(tmp_path), mk4s, pla, P.quality_for_layer(0.2), mode="auto")
+    assert est.estimate_source == S.ANALYTICAL
+    assert "'- default FFF -', expected 'Original Prusa MK4S 0.4 nozzle'" in est.notes[0]
+
+
+def test_prusa_backend_needs_hints_for_the_printer(tmp_path, pla, monkeypatch) -> None:
+    _fake_prusa(tmp_path, monkeypatch, "x")
+    assert not S.PrusaSlicerBackend().available_for(P.get_printer("bambu_a1_mini", tmp_path), pla)
+    assert S.PrusaSlicerBackend().available_for(P.get_printer("prusa_mk4s", tmp_path), pla)
+
+
+def _orca_tree(tmp_path: Path) -> Path:
+    root = tmp_path / "orca" / "resources" / "profiles" / "BBL"
+    for kind, items in {
+        "machine": [{"name": "fdm_bbl", "printable_area": ["0x0", "256x0", "256x256", "0x256"]},
+                    {"name": "Bambu Lab P1S 0.4 nozzle", "inherits": "fdm_bbl", "nozzle_diameter": ["0.4"]}],
+        "process": [{"name": "0.20mm Standard @BBL X1C", "layer_height": "0.2"}],
+        "filament": [{"name": "Bambu PLA Basic @BBL X1C", "filament_density": ["1.26"]}],
+    }.items():
+        (root / kind).mkdir(parents=True)
+        for i, item in enumerate(items):
+            (root / kind / f"{i}.json").write_text(json.dumps(item), encoding="utf-8")
+    exe = tmp_path / "orca" / "orca-slicer.exe"
+    exe.write_text("", encoding="utf-8")
+    return exe
+
+
+def test_flatten_orca_profile_merges_inherits(tmp_path) -> None:
+    exe = _orca_tree(tmp_path)
+    flat = S.flatten_orca_profile(exe.parent / "resources" / "profiles" / "BBL" / "machine", "Bambu Lab P1S 0.4 nozzle")
+    assert flat["printable_area"][1] == "256x0" and flat["nozzle_diameter"] == ["0.4"] and "inherits" not in flat
+
+
+def test_orca_backend_slices_with_flattened_json(tmp_path, pla, monkeypatch) -> None:
+    exe = _orca_tree(tmp_path)
+    monkeypatch.setenv(S.ORCA_PATH_ENV, str(exe))
+    monkeypatch.delenv(S.ORCA_PROFILES_ENV, raising=False)
+    seen: dict[str, object] = {}
+
+    def fake_run(command, capture_output, text, timeout, check):  # noqa: ARG001
+        machine, process = command[command.index("--load-settings") + 1].split(";")
+        seen["machine"] = json.loads(Path(machine).read_text(encoding="utf-8"))
+        outdir = Path(command[command.index("--outputdir") + 1])
+        (outdir / "plate_1.gcode").write_text(
+            "; estimated printing time (normal mode) = 50m 0s\n; total filament weight [g] = 9.0\n"
+            "; printer_settings_id = Bambu Lab P1S 0.4 nozzle\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(S.subprocess, "run", fake_run)
+    p1s = P.get_printer("bambu_p1s_x1c", tmp_path)
+    backend = S.OrcaSlicerBackend()
+    assert backend.available_for(p1s, pla) and not backend.available_for(p1s, P.get_material("abs", tmp_path))
+    est = backend.estimate(_box_stl(tmp_path), p1s, pla, P.quality_for_layer(0.2))
+    assert est.estimate_source == S.SLICER_VERIFIED and est.backend_name == "orcaslicer"
+    assert est.print_time_s == 3000 and est.filament_g == 9.0
+    assert seen["machine"]["printable_area"][2] == "256x256"
+
+
+def test_orca_absent_means_unavailable(tmp_path, pla, monkeypatch) -> None:
+    monkeypatch.setenv(S.ORCA_PATH_ENV, str(tmp_path / "nope.exe"))
+    assert S.find_orcaslicer() is None
+    assert not S.OrcaSlicerBackend().available_for(P.get_printer("bambu_p1s_x1c", tmp_path), pla)
+
+
+def test_gcode_printer_id_parsing() -> None:
+    assert S.gcode_printer_id('; foo\n; printer_settings_id = "Voron 2.4"\n') == "Voron 2.4"
+    assert S.gcode_printer_id("; nothing here") is None
+    assert S.time_label(3600 + 17 * 60) == "1h 17m" and S.time_label(59 * 60) == "59 min"
