@@ -239,6 +239,7 @@ DEFAULT_KEEP_RECENT_EXCHANGES = 3
 LEDGER_HEADER = "Earlier steps this turn (oldest first; results summarized, the live CAD state below is current):"
 _LEDGER_ARGS_CHARS = 110
 _LEDGER_RESULT_CHARS = 150
+_LEDGER_SIGNATURE_CHARS = 450
 _LEDGER_MAX_LINES = 24
 
 
@@ -281,7 +282,11 @@ def _outcome(content: Any) -> str:
     else:
         out = (text or "").strip().replace("\n", " ")
     out = " ".join(str(out).split())
-    return out if len(out) <= _LEDGER_RESULT_CHARS else out[: _LEDGER_RESULT_CHARS - 1] + "…"
+    # v1.1: a load_specific_tool result's message is the loaded tool's
+    # signature; a ledger line keeps it whole, or a model that loaded a
+    # tool steps earlier would be left with half its required arguments.
+    limit = _LEDGER_SIGNATURE_CHARS if isinstance(payload, dict) and payload.get("schema") else _LEDGER_RESULT_CHARS
+    return out if len(out) <= limit else out[: limit - 1] + "…"
 
 
 def ledger_line(step: int, assistant: dict[str, Any], tool: dict[str, Any]) -> str:

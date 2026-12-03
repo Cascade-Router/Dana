@@ -42,6 +42,14 @@ from dana.plugins.freecad.skill_compiler import DEFAULT_PARAMETER_FIELDS, classi
 # "re-space the holes" on cylinder-cut holes had no zero-token route, and a
 # live model looped on modify_freecad_parameter(Placement).
 PLACEMENT_FIELDS = ("placement_x", "placement_y", "placement_z")
+
+# v1.1: a positions-backed face feature (one call, a whole bolt pattern)
+# exposes the distance between its outermost centres along u and along v.
+# Editing one rescales every centre about the pattern's middle on that axis,
+# so the hole count, the pattern's centre and its symmetry are kept. RC4's
+# local 7b sent ``positions`` to update_cad_parameters, which had no
+# editable positions list, so re-spacing such holes needed another LLM call.
+SPACING_FIELDS = ("spacing_u", "spacing_v")
 _PLACED_KINDS = frozenset({"box", "cylinder"})
 
 _EDITABLE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -49,7 +57,7 @@ _EDITABLE_FIELDS: dict[str, tuple[str, ...]] = {
     # Positions and a rotation on top of the compiler's dimensional defaults.
     "box": (*DEFAULT_PARAMETER_FIELDS["box"], *PLACEMENT_FIELDS),
     "cylinder": (*DEFAULT_PARAMETER_FIELDS["cylinder"], *PLACEMENT_FIELDS),
-    "face_profile": (*DEFAULT_PARAMETER_FIELDS["face_profile"], "u", "v"),
+    "face_profile": (*DEFAULT_PARAMETER_FIELDS["face_profile"], "u", "v", *SPACING_FIELDS),
     "helix": (*DEFAULT_PARAMETER_FIELDS["helix"], "angle_offset"),
 }
 
@@ -61,6 +69,30 @@ _COUNT_FIELDS = frozenset({"occurrences"})
 # Kinds whose edge/face selection is by an absolute centroid captured at the
 # original call: changing an upstream dimension can move the selection.
 _CENTROID_DRESSUP_KINDS = frozenset({"edge_operation"})
+
+
+def _span(centres: list[list[float]], axis: int) -> float:
+    values = [float(c[axis]) for c in centres]
+    return max(values) - min(values)
+
+
+def respace_centres(centres: list[list[float]], field: str, value: float) -> list[list[float]]:
+    """``centres`` with their outermost span along ``field``'s axis
+    (``spacing_u`` or ``spacing_v``) set to ``value``: each centre's offset
+    from the pattern's middle on that axis is scaled, the other axis kept.
+    Raises ValueError when the pattern has no extent on that axis."""
+    axis = SPACING_FIELDS.index(field)
+    old = _span(centres, axis)
+    if old <= 0:
+        raise ValueError(f"{field}: every centre has the same {field[-1]}, so there is no spacing to change")
+    values = [float(c[axis]) for c in centres]
+    middle = (max(values) + min(values)) / 2.0
+    out = []
+    for c in centres:
+        moved = [float(c[0]), float(c[1])]
+        moved[axis] = round(middle + (float(c[axis]) - middle) * value / old, 6)
+        out.append(moved)
+    return out
 DRESSUP_WARNING = "Downstream fillet/chamfer may shift"
 
 
@@ -109,6 +141,12 @@ def plan_rebuild(records: list[CadCallRecord], geometry_tool_ids: frozenset[str]
                 unsupported.append(rec.tool_id)
             continue  # status/export/planning calls don't change geometry
         for step in new_steps:
+            centres = step.get("centres") if step.get("kind") == "face_profile" else None
+            if isinstance(centres, list) and len(centres) >= 2:
+                for axis, field in enumerate(SPACING_FIELDS):
+                    span = _span(centres, axis)
+                    if span > 0:
+                        step[field] = round(span, 6)
             if step.get("kind") in _PLACED_KINDS and isinstance(step.get("placement"), (list, tuple)):
                 for field, value in zip(PLACEMENT_FIELDS, step["placement"]):
                     step[field] = float(value)
@@ -137,6 +175,9 @@ def _label(step: dict[str, Any], field: str) -> str:
         # RC4: a corner-origin feature's u, v are from the face's corner; the
         # label (and so the turn-2 state block) says so.
         frame = " from corner" if step.get("origin") == "corner" else ""
+        if field in SPACING_FIELDS:
+            n = len(step.get("centres") or ())
+            return f"{step.get('object_name')} {step.get('face')} {n}-hole pattern.{field}"
         return f"{step.get('object_name')} {step.get('face')} feature{frame}.{field}"
     if step["kind"] == "edge_operation":
         noun = "radius" if "Fillet" in str(step.get("feature_type")) else "size"
@@ -231,6 +272,10 @@ def _apply_overrides(
                 placement = list(plan.steps[pos]["placement"])
                 placement[PLACEMENT_FIELDS.index(field)] = value
                 plan.steps[pos]["placement"] = tuple(placement)
+            if field in SPACING_FIELDS:  # the step renders from its centres
+                centres = respace_centres(plan.steps[pos]["centres"], field, value)
+                plan.steps[pos]["centres"] = centres
+                plan.steps[pos]["u"], plan.steps[pos]["v"] = centres[0]
             if plan.steps[pos]["kind"] == "pipe" and field == "pipe_radius":
                 plan.steps[pos]["arc_radius"] = ir.pipe_arc_radius(value)  # the bend follows the radius
         applied[(record_index, field)] = value
@@ -253,6 +298,14 @@ def _write_back(rec: CadCallRecord, field: str, value: float, original: float | 
         placement = list(result.get("placement") or (0.0, 0.0, 0.0))
         placement[PLACEMENT_FIELDS.index(field)] = value
         result["placement"] = placement
+        return replace(rec, arguments=arguments, result=result, baseline=baseline)
+    if field in SPACING_FIELDS:
+        # Both engines replay the recorded positions; u, v are ignored beside them.
+        centres = respace_centres(ir.face_feature_centres(arguments.get("positions")) or [], field, value)
+        arguments["positions"] = centres
+        dims = result.get("dimensions")
+        if isinstance(dims, dict) and "positions" in dims:
+            result["dimensions"] = {**dims, "positions": centres}
         return replace(rec, arguments=arguments, result=result, baseline=baseline)
     if field in arguments or not result.get("dimensions"):
         arguments[field] = value
@@ -423,4 +476,13 @@ def rebuild_mock(
     }
 
 
-__all__ = ("DRESSUP_WARNING", "RebuildPlan", "parameter_table", "plan_rebuild", "rebuild", "rebuild_mock")
+__all__ = (
+    "DRESSUP_WARNING",
+    "SPACING_FIELDS",
+    "RebuildPlan",
+    "parameter_table",
+    "plan_rebuild",
+    "rebuild",
+    "rebuild_mock",
+    "respace_centres",
+)

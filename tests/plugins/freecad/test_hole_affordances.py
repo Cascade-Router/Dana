@@ -118,7 +118,8 @@ def test_mock_countersink_geometry() -> None:
 @pytest.mark.parametrize("bad, message", [
     ({"shape": "rectangle", "width": 4, "length": 4}, "only to shape='circle', operation='cut'"),
     ({"operation": "add"}, "only to shape='circle', operation='cut'"),
-    ({"countersink_diameter": 4}, "must exceed the hole diameter (4.5)"),
+    ({"countersink_diameter": 4}, "countersink_diameter (4) must be > 2 x radius = 4.5"),
+    ({"countersink_diameter": 4.5}, "countersink_diameter (4.5) must be > 2 x radius = 4.5"),  # the boundary
 ])
 def test_countersink_arguments_are_checked(bad: dict[str, Any], message: str) -> None:
     from dana.platform.mock import MockFreeCADEngine
@@ -127,6 +128,40 @@ def test_countersink_arguments_are_checked(bad: dict[str, Any], message: str) ->
     assert _run(cad, log, "create_freecad_box", _PLATE).ok
     result = _run(cad, log, "create_freecad_feature_on_face", {**_CSK, **bad})
     assert result.ok is False and message in result.payload["reason"]
+
+
+@pytest.mark.parametrize("radius", [None, 0, -1])
+def test_a_countersink_without_a_radius_names_the_missing_field(radius: Any) -> None:
+    """v1.1 issue #1: RC4's 7b sent a countersink without radius 29 times;
+    the refusal called that a hole diameter of 0. It now says radius is the
+    required through-hole field and how it relates to the cone, and nothing
+    is built."""
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    args = {k: v for k, v in _CSK.items() if k != "radius"}
+    if radius is not None:
+        args["radius"] = radius
+    result = _run(cad, log, "create_freecad_feature_on_face", args)
+    reason = result.payload["reason"]
+    assert result.ok is False
+    assert "needs a positive radius" in reason
+    assert "radius is the through-hole's radius (mm) and is required" in reason
+    assert "countersink_diameter is the cone's diameter at the face and must be > 2 x radius" in reason
+    assert "e.g. radius=2.2, countersink_diameter=9" in reason
+    assert "(0)" not in reason
+    assert [r.tool_id for r in log.records if r.ok] == ["create_freecad_box"]
+
+
+def test_a_valid_countersink_is_unchanged_by_the_radius_check() -> None:
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    result = _run(cad, log, "create_freecad_feature_on_face", {**_CSK, "countersink_diameter": 4.6})
+    assert result.ok, result.payload  # just above the 4.5 boundary
+    assert log.records[-1].arguments["countersink_diameter"] == 4.6
 
 
 def test_the_ir_step_renders_a_cone_for_freecad() -> None:

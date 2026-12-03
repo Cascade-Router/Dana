@@ -86,7 +86,8 @@ Under the `minimal` tool profile (`dana.core.tool_profiles`; the default when ro
 `create_freecad_feature_on_face` measures u, v from the face centre by default; `origin="corner"` measures them from the face's minimum corner instead (u in [0, W], v in [0, H]; on the top face of a box at the origin, the plate's own x, y). The conversion happens in code against the real face, and a rebuild keeps a corner-referenced hole at its distance from the corner. A refused centre whose numbers fit the other frame says so and gives them converted.
 The evals fail on any turn over 2,000, and
 `test_no_cad_phase_offers_the_uncapped_catalog` drives every FSM state.
-Tools are found lazily (`search_tool_catalog` / `load_specific_tool`);
+Tools are found lazily (`search_tool_catalog` / `load_specific_tool`; a load returns the tool's compact
+schema, required arguments, types and enums, so its call never depends on the next turn's tool list);
 capability domains decay out after a few turns of disuse. Tool retrieval is a
 384-d hash embedding on CPU — no neural embedding model.
 
@@ -173,7 +174,7 @@ including any Parameters-tab rebuild since the last turn.
 A final reply is sent back (twice at most) while the session holds several
 solids the user didn't ask for: helper bodies must be cut or fused. A pocket
 on a plain Part solid fails fast toward `create_freecad_feature_on_face`,
-which also cuts slots and (`countersink_diameter`) 90° countersinks. A rebuild refreshes the records' bounding boxes for
+which also cuts slots and (`countersink_diameter`, with the through-hole's `radius` required) 90° countersinks. A face feature cut at several `positions` exposes `spacing_u` / `spacing_v`, the distance between its outermost centres; editing one re-spaces every centre about the pattern's middle. A rebuild refreshes the records' bounding boxes for
 this (FreeCAD: the final solid's; stale ones after the first change are
 dropped).
 

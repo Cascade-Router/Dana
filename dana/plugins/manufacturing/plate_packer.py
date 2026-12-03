@@ -504,10 +504,12 @@ def export_gcode(
         return {"ok": False, "code": "slicer_failed", "error": str(exc)}
     if not result["verified"]:
         out_path.unlink(missing_ok=True)
+        problems = "; ".join(result.get("problems") or ())
         return {"ok": False, "code": "machine_mismatch", "error": (
-            f"The slicer wrote G-code for {result['header_printer']!r}, not {result['expected_printer']!r}; "
-            "it was deleted.")}
+            f"The slicer wrote G-code for {result['header_printer']!r}, not {result['expected_printer']!r}"
+            + (f" ({problems})" if problems else "") + "; it was deleted.")}
     est = result["estimates"]
+    facts = result.get("facts") or {}
     return {
         "ok": True,
         "gcode_path": str(out_path),
@@ -515,9 +517,16 @@ def export_gcode(
         "estimate_source": "slicer_verified",
         "print_time_s": est.get("print_time_s"),
         "filament_g": est.get("filament_g"),
+        "filament_m": est.get("filament_m"),
+        "layers": facts.get("layers"),
+        "supports_enabled": result.get("supports_enabled", False),
+        "brim_width_mm": float(facts["brim_width"]) if facts.get("brim_width") else 0.0,
         "machine": {"printer_settings_id": result["header_printer"], "printer_id": printer.id,
+                    "printer_model": facts.get("printer_model"), "print_settings_id": facts.get("print_settings_id"),
+                    "filament_settings_id": facts.get("filament_settings_id"), "generated_by": facts.get("generated_by"),
                     "nozzle_diameter_mm": printer.nozzle_diameter_mm, "material_id": material.id,
-                    "layer_height_mm": quality.layer_height_mm, "gcode_dialect": printer.gcode_dialect},
+                    "layer_height_mm": quality.layer_height_mm, "gcode_dialect": printer.gcode_dialect,
+                    "gcode_format": "ascii"},
         "warnings": [
             f"Only for a {printer.display_name} with a {printer.nozzle_diameter_mm:g} mm nozzle and "
             f"{material.display_name}; check the first layer before walking away.",

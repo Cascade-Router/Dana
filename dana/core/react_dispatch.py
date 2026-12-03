@@ -545,12 +545,91 @@ def _tool_load_specific_tool(args: dict[str, Any], _engine: Any, _cp: Any) -> di
                 "granular tools currently available in your schema to complete the task manually."
             ),
         }
+    # v1.1 issue #3: the schema itself, not only the unlock. RC4's cloud
+    # bracket loaded the face tool, the provider errored before the next
+    # turn's injection, and the model was left guessing arguments. The
+    # signature leads the message so a ledger line keeps it too.
+    schema = loaded_tool_schema(tool_id)
+    signature = loaded_tool_signature(schema) if schema else tool_id
     return {
         "ok": True,
         "tool_id": tool_id,
+        "message": f"Loaded; call {signature}" if schema else
+        f"Loaded '{tool_id}' — it's available now. Call it in your next tool call to continue.",
         "unlocked_tools": [tool_id],
-        "message": f"Loaded '{tool_id}' — it's available now. Call it in your next tool call to continue.",
+        **({"schema": schema} if schema else {}),
     }
+
+
+# A loaded tool's schema in the tool result stays well inside both
+# ceilings: the cloud turn's 2,000 and the minimal profile's 1,000.
+LOADED_SCHEMA_TOKEN_CAP = 400
+
+
+def _wire_schema_for(tool_id: str) -> dict[str, Any] | None:
+    """The schema the model would be offered for ``tool_id`` (the minimal
+    profile's subset when that profile is active), or None."""
+    schemas = list(_llm_tools_schema_cached(frozenset({tool_id})))
+    if not schemas:
+        return None
+    if minimal_profile_active() and tool_id in MINIMAL_TOOL_IDS:
+        schemas = minimal_tool_schemas(schemas)
+    else:
+        schemas = minify_tool_schemas(schemas)
+    return schemas[0] if schemas else None
+
+
+def loaded_tool_schema(tool_id: str) -> dict[str, Any] | None:
+    """``load_specific_tool``'s compact, authoritative schema for
+    ``tool_id``: ``{"name", "description", "required", "parameters":
+    {name: {"type", "enum"?, "items"?}}}``, taken from the wire schema so
+    it never drifts from what dispatch validates. Optional parameters are
+    dropped from the end until it fits ``LOADED_SCHEMA_TOKEN_CAP``;
+    required ones never are."""
+    wire = _wire_schema_for(tool_id)
+    fn = (wire or {}).get("function") or {}
+    params = fn.get("parameters") or {}
+    props = params.get("properties") or {}
+    required = [p for p in params.get("required") or [] if p in props]
+
+    def node(raw: Any) -> dict[str, Any]:
+        out = {k: raw[k] for k in ("type", "enum") if isinstance(raw, dict) and k in raw}
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if isinstance(items, dict):
+            out["items"] = {k: items[k] for k in ("type", "enum") if k in items}
+        return out
+
+    order = required + [p for p in props if p not in required]
+    schema = {
+        "name": tool_id,
+        "description": _first_sentence(str(fn.get("description") or "")) or tool_id,
+        "required": required,
+        "parameters": {p: node(props[p]) for p in order},
+    }
+    omitted: list[str] = []
+    while _count_tokens(json.dumps(schema)) > LOADED_SCHEMA_TOKEN_CAP and len(schema["parameters"]) > len(required):
+        omitted.insert(0, list(schema["parameters"])[-1])
+        schema["parameters"].pop(omitted[0])
+    if omitted:
+        schema["omitted_optional"] = omitted
+    return schema if wire else None
+
+
+def loaded_tool_signature(schema: dict[str, Any]) -> str:
+    """One line a ledger keeps: ``tool(a: number, b: x|y; optional: c, d)``."""
+
+    def kind(spec: dict[str, Any]) -> str:
+        if spec.get("enum"):
+            return "|".join(str(e) for e in spec["enum"])
+        return str(spec.get("type") or "any")
+
+    required = schema.get("required") or []
+    params = schema.get("parameters") or {}
+    parts = ", ".join(f"{p}: {kind(params.get(p) or {})}" for p in required)
+    optional = [p for p in params if p not in required]
+    if optional:
+        parts += ("; " if parts else "") + "optional: " + ", ".join(optional)
+    return f"{schema['name']}({parts})"
 
 
 def _tool_update_core_memory(args: dict[str, Any], _engine: Any, _cp: Any) -> dict[str, Any]:
@@ -5705,11 +5784,23 @@ def _tool_create_freecad_feature_on_face(args: dict[str, Any], engine: Any, _cp:
             return {"ok": False, "error": "create_freecad_feature_on_face: countersink_diameter must be a number"}
         if str(args.get("shape") or "").strip().lower() != "circle" or str(args.get("operation") or "").strip().lower() != "cut":
             return {"ok": False, "error": "create_freecad_feature_on_face: countersink_diameter applies only to shape='circle', operation='cut'"}
-        if radius is None or countersink <= 2 * radius:
+        # v1.1: RC4's local 7b sent a countersink without radius 29 times;
+        # the old text called that a hole diameter of 0, so it kept changing
+        # countersink_diameter instead of adding the missing field.
+        if radius is None or radius <= 0:
+            example = countersink if countersink > 4.4 else 8.4  # an M4 clearance hole's countersink
             return {
                 "ok": False,
-                "error": f"create_freecad_feature_on_face: countersink_diameter ({countersink:g}) must exceed the hole "
-                f"diameter ({2 * (radius or 0):g}); radius is the through-hole's, countersink_diameter the cone's at the face",
+                "error": "create_freecad_feature_on_face: a countersunk hole needs a positive radius: radius is the "
+                "through-hole's radius (mm) and is required; countersink_diameter is the cone's diameter at the face "
+                f"and must be > 2 x radius. e.g. radius=2.2, countersink_diameter={example:g}",
+            }
+        if countersink <= 2 * radius:
+            return {
+                "ok": False,
+                "error": f"create_freecad_feature_on_face: countersink_diameter ({countersink:g}) must be > 2 x radius "
+                f"= {2 * radius:g} (the through-hole's diameter); radius is the through-hole's radius, "
+                "countersink_diameter the cone's diameter at the face",
             }
         extra["countersink_diameter"] = countersink
     if args.get("positions") not in (None, "", []):
