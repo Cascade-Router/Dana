@@ -418,3 +418,42 @@ def test_stop_after_the_first_chunk_ends_the_turn_immediately(
     assert time.monotonic() - started < 5
     assert events[-1] == {"type": "assistant_message", "content": "Generation aborted by user."}
     assert {"type": "assistant_delta_reset", "node_id": "parse-0"} in events
+
+
+class _RecordingSocket:
+    """send_json records on its first step, like a socket write that lands
+    before the coroutine first yields."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, event: dict[str, Any]) -> None:
+        self.sent.append(event)
+        await asyncio.sleep(0)
+
+
+def _tail_then_final(drain: bool) -> list[str]:
+    async def run() -> list[str]:
+        ws = _RecordingSocket()
+        streamer = server_module._DeltaStreamer(ws, "parse-0")  # type: ignore[arg-type]
+        streamer("Built the bracket; spacing_u / sp")  # under the 64-char batch: buffered
+        streamer("acing_v.")
+        streamer.close(discard=False)  # flushes the tail: scheduled, not yet sent
+        if drain:
+            await streamer.drain()
+        await ws.send_json({"type": "assistant_message", "content": "final"})
+        await asyncio.sleep(0.05)
+        return [e["type"] + ":" + e.get("text", "") for e in ws.sent]
+
+    return asyncio.run(run())
+
+
+def test_the_streamed_tail_reaches_the_socket_before_the_final_message() -> None:
+    """v1.1 hard-object UI recording: the buffered tail ("acing_v.") was
+    scheduled by close() and the final assistant_message sent right after it
+    overtook it, so the client opened a stray bubble holding the tail. The
+    turn loop now awaits drain() between the two."""
+    assert _tail_then_final(drain=False) == [
+        "assistant_message:", "assistant_delta:Built the bracket; spacing_u / spacing_v."]  # the race
+    assert _tail_then_final(drain=True) == [
+        "assistant_delta:Built the bracket; spacing_u / spacing_v.", "assistant_message:"]

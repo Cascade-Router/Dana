@@ -491,6 +491,8 @@ class _DeltaStreamer:
         self._closed = False
         self._aborted = False
         self._response: Any = None
+        # Sends scheduled on the loop and not yet awaited (see drain()).
+        self._pending: list[Any] = []
 
     def should_abort(self) -> bool:
         """Polled by the bridge between stream lines (openai_tool_bridge)."""
@@ -558,7 +560,24 @@ class _DeltaStreamer:
 
     def _send(self, event: dict[str, Any]) -> None:
         # Thread-safe from the LLM worker thread and from the event loop alike.
-        asyncio.run_coroutine_threadsafe(self._websocket.send_json(event), self._loop)
+        future = asyncio.run_coroutine_threadsafe(self._websocket.send_json(event), self._loop)
+        with self._lock:
+            self._pending = [f for f in self._pending if not f.done()]
+            self._pending.append(future)
+
+    async def drain(self) -> None:
+        """Waits until every delta/reset sent so far is on the socket. v1.1:
+        close() only SCHEDULES the buffered tail, and the turn loop then sent
+        the final assistant_message straight away, so the tail could arrive
+        after it and the client opened a stray bubble holding the reply's
+        last few characters (seen in the hard-object UI recording)."""
+        with self._lock:
+            pending, self._pending = self._pending, []
+        for future in pending:
+            try:
+                await asyncio.wrap_future(future)
+            except Exception:  # noqa: BLE001 - a closed socket; the turn handles that itself
+                pass
 
 
 # Tool id -> result payload keys naming a deliverable file it wrote.
@@ -2768,6 +2787,7 @@ async def _run_react_loop(
     )
     session["active_stream"] = None
     streamer.close(discard=turn.kind != "final" or bool(session.get("abort_requested")))
+    await streamer.drain()  # every delta/reset before any later event, the final message included
     parse_ms = int((time.perf_counter() - parse_start) * 1000)
 
     if turn.usage_info:
