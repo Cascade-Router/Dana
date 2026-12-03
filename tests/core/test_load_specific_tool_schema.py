@@ -148,3 +148,50 @@ def test_an_interrupted_continuation_keeps_the_signature_in_the_ledger() -> None
     line = next(ln for ln in ledger.splitlines() if ln.startswith("[step 1]"))
     assert "operation: cut|add; optional: u, v, radius" in line
     assert "…" not in line
+
+
+def test_a_loaded_tool_is_offered_in_a_tool_mapped_executing_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found by the v1.1 hard-object stress test: the active task offered only
+    its own tools, so a face feature needed after its task had auto-completed
+    was "Loaded" by load_specific_tool but never offered, and the model
+    looped on the load. The unlock now joins the allow-list, inside the
+    budget; an unrelated tool still is not offered, and PLANNING stays closed."""
+    import asyncio
+
+    seen: list[list[dict]] = []
+
+    class _Provider:
+        def complete_with_tool_calls(self, messages, *, tools, provider=None, **_k):  # noqa: ANN001
+            seen.append(tools)
+            return {"content": "ok", "tool_calls": [], "provider": "test"}
+
+    monkeypatch.setattr(rd, "ModelProvider", lambda **_k: _Provider())
+
+    monkeypatch.setenv("DANA_CLOUD_PRIMARY", "1")
+    sid = f"load-exec-{uuid.uuid4().hex[:8]}"
+    set_session_id(sid)
+    rd._PLAN_STATE_REGISTRY[sid] = {"has_plan": True, "plan_text": "plan", "fsm_state": "executing", "tasks": [
+        {"id": 1, "description": "Fuse the wall and ribs", "status": "active",
+         "expected_tool_ids": frozenset({"perform_freecad_boolean"})}]}
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "build the bracket"},
+                *_exchange("c1", "load_specific_tool", {"tool_id": _FACE}, _load(_FACE))]
+
+    def offered(msgs: list[dict]) -> set[str]:
+        asyncio.run(rd.next_react_turn(msgs, None, raw_text="build the bracket",
+                                       active_plugins=frozenset({"freecad_essential", "freecad_full"}),
+                                       session_id=sid))
+        tools = seen[-1]
+        assert rd._count_tokens(json.dumps(tools)) <= _CLOUD_CEILING
+        return {t["function"]["name"] for t in tools}
+
+    try:
+        before = offered(messages[:2])
+        assert _FACE not in before and "perform_freecad_boolean" in before
+        after = offered(messages)
+        assert {_FACE, "perform_freecad_boolean"} <= after
+        assert "create_freecad_cylinder" not in after  # not loaded, not offered
+        refused = [*messages[:2], *_exchange("c2", "load_specific_tool", {"tool_id": "nope"}, _load("nope"))]
+        assert offered(refused) == before  # a refused load unlocks nothing
+    finally:
+        rd._PLAN_STATE_REGISTRY.pop(sid, None)
+        set_session_id(DEFAULT_SESSION_ID)

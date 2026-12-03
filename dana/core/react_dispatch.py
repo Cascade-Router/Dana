@@ -8499,6 +8499,29 @@ async def _call_llm_timeout_fallback(
     return {"content": _timeout_apology_text(primary_provider), "tool_calls": [], "provider": "fallback:static"}
 
 
+def _loaded_tool_ids_from_messages(messages: list[dict[str, Any]]) -> frozenset[str]:
+    """Tool ids a successful ``load_specific_tool`` call in ``messages``
+    unlocked, matched to its call by ``tool_call_id``; only ids that still
+    have a handler."""
+    load_calls = {
+        str(tc.get("id") or "")
+        for m in messages if m.get("role") == "assistant"
+        for tc in m.get("tool_calls") or []
+        if (tc.get("function") or {}).get("name") == "load_specific_tool"
+    }
+    ids: set[str] = set()
+    for m in messages:
+        if m.get("role") != "tool" or str(m.get("tool_call_id") or "") not in load_calls:
+            continue
+        try:
+            payload = json.loads(m.get("content") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(payload, dict) and payload.get("ok") is True:
+            ids.update(t for t in payload.get("unlocked_tools") or () if isinstance(t, str) and t in TOOL_HANDLERS)
+    return frozenset(ids)
+
+
 def _sticky_tool_ids_from_messages(messages: list[dict[str, Any]], raw_text: str = "") -> frozenset[str]:
     """Tool ids that must survive Pillar 1's semantic-relevance narrowing
     regardless of how they score against this turn's query, because THIS
@@ -9498,6 +9521,13 @@ async def next_react_turn(
                 # only discovery and plan management: a plan step needs no
                 # create_plan, memory, skill or capability tool, and those
                 # were ~1,270 tokens of every executing turn.
+                # v1.1: plus what load_specific_tool unlocked in this chain.
+                # The allow-list ignored it, so a tool from another task
+                # (plan order is advisory since Phase 14) was "Loaded" but
+                # never offered, and the model looped on the load (found by
+                # the hard-object stress test). One tool per load: bounded,
+                # and kept inside the budget fit as a task tool.
+                task_tool_ids = task_tool_ids | _loaded_tool_ids_from_messages(messages)
                 hard_restrict_to = task_tool_ids | _PLAN_CORE_TOOL_IDS | edit_tools
             else:
                 # EXECUTING a task with no declared tools (or no active task
