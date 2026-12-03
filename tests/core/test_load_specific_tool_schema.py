@@ -25,7 +25,25 @@ from dana.session_context import DEFAULT_SESSION_ID, set_session_id
 from dana.tools.schema import ToolCall
 
 _FACE = "create_freecad_feature_on_face"
+_EDGE = "perform_freecad_edge_operation"
 _CLOUD_CEILING = 2000
+_CAD = frozenset({"freecad_essential", "freecad_full"})
+
+
+_OWN_PLAN_STATE = {
+    "test_fillet_closes_the_plan_then_the_chamfer_load_is_refused_not_looped",
+    "test_no_plan_refuses_a_cad_load_but_not_a_core_or_post_plan_one",
+    "test_an_accepted_load_is_offered_even_when_the_budget_is_full",
+    "test_the_minimal_profile_refuses_a_tool_outside_it",
+}
+
+
+@pytest.fixture(autouse=True)
+def _an_open_plan(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CAD tool loads only while a plan task is open (see the closed-plan
+    tests at the end); the schema tests below assume one."""
+    if request.node.originalname not in _OWN_PLAN_STATE:
+        monkeypatch.setattr(rd, "_get_has_plan", lambda *_a, **_k: True)
 
 
 def _load(tool_id: str) -> dict:
@@ -195,3 +213,121 @@ def test_a_loaded_tool_is_offered_in_a_tool_mapped_executing_task(monkeypatch: p
     finally:
         rd._PLAN_STATE_REGISTRY.pop(sid, None)
         set_session_id(DEFAULT_SESSION_ID)
+
+
+# --- v1.1 closing pass: a load the next turn would not offer is refused ------------------
+
+
+class _RecordingProvider:
+    def __init__(self) -> None:
+        self.seen: list[list[dict]] = []
+
+    def complete_with_tool_calls(self, messages, *, tools, provider=None, **_k):  # noqa: ANN001
+        self.seen.append(tools)
+        return {"content": "ok", "tool_calls": [], "provider": "test"}
+
+
+def _offered(provider: _RecordingProvider, sid: str, messages: list[dict]) -> set[str]:
+    import asyncio
+
+    asyncio.run(rd.next_react_turn(messages, None, raw_text="finish the bracket", active_plugins=_CAD,
+                                   session_id=sid))
+    tools = provider.seen[-1]
+    assert rd._count_tokens(json.dumps(tools)) <= _CLOUD_CEILING
+    return {t["function"]["name"] for t in tools}
+
+
+def test_fillet_closes_the_plan_then_the_chamfer_load_is_refused_not_looped(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hard-object stress test's loop: a one-task plan declared the edge
+    operation, the fillet auto-completed it and closed the plan, and every
+    later load_specific_tool for the chamfer answered "Loaded" while the
+    "done" phase never offered it. The load is refused now with the way out
+    (create_plan), the refusal unlocks nothing, and the plan it asks for
+    offers the edge tool directly, without another load."""
+    provider = _RecordingProvider()
+    monkeypatch.setattr(rd, "ModelProvider", lambda **_k: provider)
+    monkeypatch.setenv("DANA_CLOUD_PRIMARY", "1")
+    sid = f"closed-plan-{uuid.uuid4().hex[:8]}"
+    set_session_id(sid)
+    try:
+        plan = rd._tool_create_plan({"objective": "dress the bracket", "tasks": [
+            {"description": "Fillet the wall's top edges", "expected_tools": [_EDGE]}]}, None, None)
+        assert plan["ok"] is True and rd._get_fsm_state(sid) == "executing"
+        assert _load(_EDGE)["ok"] is True  # an open task: loads still work
+
+        rd._advance_fsm_on_dispatch(_EDGE, True, sid)  # the fillet
+        assert rd._get_fsm_state(sid) == "done" and rd._active_task(sid) is None
+
+        refused = _load(_EDGE)  # the chamfer
+        assert refused["ok"] is False and "unlocked_tools" not in refused and "schema" not in refused
+        assert not refused["error"].startswith("Loaded")
+        assert "plan is closed" in refused["error"] and "no active plan task is open" in refused["error"]
+        assert f"create_plan first with a task whose expected_tools lists {_EDGE}" in refused["error"]
+        assert "one task per edge operation" in refused["error"]
+        assert _load(_EDGE) == refused  # deterministic: a retry gets the same instruction, not a "Loaded"
+
+        messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "chamfer the bottom"},
+                    *_exchange("c1", "load_specific_tool", {"tool_id": _EDGE}, refused)]
+        assert rd._loaded_tool_ids_from_messages(messages) == frozenset()
+        closed = _offered(provider, sid, messages)
+        assert _EDGE not in closed and "create_plan" in closed
+
+        rd._tool_create_plan({"objective": "chamfer", "tasks": [
+            {"description": "Chamfer the bottom edges", "expected_tools": [_EDGE]}]}, None, None)
+        assert _EDGE in _offered(provider, sid, messages)
+    finally:
+        rd._PLAN_STATE_REGISTRY.pop(sid, None)
+        set_session_id(DEFAULT_SESSION_ID)
+
+
+def test_no_plan_refuses_a_cad_load_but_not_a_core_or_post_plan_one() -> None:
+    sid = f"no-plan-{uuid.uuid4().hex[:8]}"
+    set_session_id(sid)
+    try:
+        refused = _load(_FACE)
+        assert refused["ok"] is False and "no plan exists yet" in refused["error"]
+        assert _load("search_tool_catalog")["ok"] is True  # core: offered in every phase
+        rd._PLAN_STATE_REGISTRY[sid] = {"has_plan": True, "plan_text": "p", "fsm_state": "done", "tasks": []}
+        assert _load("check_printability")["ok"] is True  # a post-plan check stays loadable
+        assert _load(_FACE)["ok"] is False
+    finally:
+        rd._PLAN_STATE_REGISTRY.pop(sid, None)
+        set_session_id(DEFAULT_SESSION_ID)
+
+
+@pytest.mark.parametrize("state", ["done", "validating"])
+def test_an_accepted_load_is_offered_even_when_the_budget_is_full(state: str,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Capped phases rank candidates against a fill target; a loaded tool is
+    must-keep there, so an accepted load holds whatever else competes."""
+    provider = _RecordingProvider()
+    monkeypatch.setattr(rd, "ModelProvider", lambda **_k: provider)
+    monkeypatch.setenv("DANA_CLOUD_PRIMARY", "1")
+    monkeypatch.setattr(rd, "_TOOL_FILL_TARGET", 1)  # nothing optional fits
+    sid = f"budget-{state}-{uuid.uuid4().hex[:8]}"
+    set_session_id(sid)
+    tool = "check_printability" if state == "done" else _FACE
+    rd._PLAN_STATE_REGISTRY[sid] = {"has_plan": True, "plan_text": "p", "fsm_state": state, "tasks": [
+        {"id": 1, "description": "Check the part", "status": "active" if state == "validating" else "completed",
+         "expected_tool_ids": frozenset()}]}
+    try:
+        loaded = _load(tool)
+        assert loaded["ok"] is True
+        messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "check it"},
+                    *_exchange("c1", "load_specific_tool", {"tool_id": tool}, loaded)]
+        assert tool not in _offered(provider, sid, messages[:2])
+        assert tool in _offered(provider, sid, messages)
+    finally:
+        rd._PLAN_STATE_REGISTRY.pop(sid, None)
+        set_session_id(DEFAULT_SESSION_ID)
+
+
+def test_the_minimal_profile_refuses_a_tool_outside_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dana.core.tool_profiles import MINIMAL_TOOL_IDS
+
+    monkeypatch.setenv("DANA_TOOL_PROFILE", "minimal")
+    outside = next(t for t in sorted(rd._CAPABILITY_TOOL_IDS["freecad"])
+                   if t not in MINIMAL_TOOL_IDS and t not in rd._CORE_TOOL_IDS and t in rd.TOOL_HANDLERS)
+    assert "minimal tool profile" in _load(outside)["error"]
+    assert _load(_FACE)["ok"] is True  # in the profile: no plan needed there

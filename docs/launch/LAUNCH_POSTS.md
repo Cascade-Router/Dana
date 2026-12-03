@@ -153,6 +153,12 @@ These have not been run. They assume the GitHub CLI; install it once with `winge
    gh release edit v1.1.0 --repo tolerium/tolercad --title "TolerCAD v1.1.0" --notes-file docs/launch/RELEASE_v1.1.0.md
    ```
 
+   To paste the notes by hand instead, copy them as UTF-8. Windows PowerShell 5.1 otherwise reads the file in the ANSI code page and mangles `—`, `≤`, `°` and `Ø`:
+
+   ```powershell
+   Get-Content docs\launch\RELEASE_v1.1.0.md -Raw -Encoding UTF8 | Set-Clipboard
+   ```
+
 4. Optional: attach the processed print-bed video to the release:
 
    ```powershell

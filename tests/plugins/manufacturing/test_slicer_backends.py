@@ -160,6 +160,29 @@ def test_check_prusa_gcode_names_every_machine_mismatch(kwargs, problem) -> None
     assert any(problem in p for p in problems), problems
 
 
+def test_check_prusa_gcode_checks_the_high_flow_nozzle() -> None:
+    """An HF-fitted MK4S needs G-code that declares the HF nozzle: the
+    firmware's M862.1 check and nozzle_high_flow must both say so."""
+    hf = {**_EXPECTED, "nozzle_high_flow": True}
+    check = S.check_prusa_gcode(prusa_gcode(high_flow=1).encode("ascii"), hf)
+    assert check["problems"] == []
+    assert check["facts"]["nozzle_check"] == "M862.1 P0.4 A0 F1" and check["facts"]["nozzle_high_flow"] == "1"
+    problems = S.check_prusa_gcode(prusa_gcode(high_flow=0).encode("ascii"), hf)["problems"]
+    assert "nozzle_high_flow is 0, expected 1" in problems
+    assert "the nozzle check is 'M862.1 P0.4 A0 F0', expected F1" in problems
+    # The standard nozzle's expectation refuses HF G-code the same way.
+    assert S.check_prusa_gcode(prusa_gcode(high_flow=1).encode("ascii"),
+                               {**_EXPECTED, "nozzle_high_flow": False})["problems"]
+
+
+def test_the_hf_profile_names_bundled_hf_presets(tmp_path) -> None:
+    hf = P.get_printer("prusa_mk4s_hf", tmp_path)
+    hints = hf.slicer_hints["prusaslicer"]
+    assert hints["printer"] == "Original Prusa MK4S HF0.4 nozzle" and hints["print"] == "0.20mm SPEED @MK4S HF0.4"
+    assert hints["filaments"]["pla"] == "Generic PLA @MK4S HF0.4" and "tpu" not in hints["filaments"]
+    assert (hf.bed_x_mm, hf.bed_y_mm, hf.nozzle_diameter_mm) == (250, 210, 0.4)
+
+
 def test_flatten_pins_supports_when_asked(tmp_path) -> None:
     ini = tmp_path / "PrusaResearch.ini"
     ini.write_text(VENDOR_INI, encoding="utf-8")

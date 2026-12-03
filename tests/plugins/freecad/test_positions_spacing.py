@@ -178,6 +178,53 @@ def test_update_cad_parameters_resolves_the_spacing_label_with_no_llm(monkeypatc
     assert error and "spacing_u [1.spacing_u]" in error  # the refusal names the editable spacing
 
 
+def test_a_direct_positions_edit_gets_the_spacing_hint_and_the_follow_up_succeeds() -> None:
+    """The live 14b turn 2 sent {"2.positions": [...]}, got the whole
+    editable list back and cut new holes. The refusal now names only the
+    pattern's spacing parameters with their current values and a call to
+    copy, worked out from the positions sent; that call then rebuilds."""
+    import dana.api.server as server
+    from dana.platform.mock import MockFreeCADEngine
+
+    square = {**_PAIR, "radius": 2, "positions": [[-15.5, -15.5], [15.5, -15.5], [15.5, 15.5], [-15.5, 15.5]]}
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", {**_PLATE, "width": 56}).ok
+    assert _run(cad, log, "create_freecad_feature_on_face", square).ok
+    session = {"call_log": log}
+    wanted = [[-17, -17], [17, -17], [17, 17], [-17, 17]]
+    _none, error = server._resolve_parameter_overrides(session, {"overrides": {"1.positions": wanted}})
+    assert error == (
+        "positions can't be edited directly: the hole centres are a pattern, edited through its spacing "
+        "(centre-to-centre distance in mm, the pattern stays centred). Current: "
+        "Plate top 4-hole pattern.spacing_u [1.spacing_u] = 31 mm, "
+        "Plate top 4-hole pattern.spacing_v [1.spacing_v] = 31 mm. "
+        'Call update_cad_parameters(overrides={"1.spacing_u": 34, "1.spacing_v": 34}) '
+        "(worked out from the positions you sent)."
+    )
+    assert "Plate.length" not in error  # only the pattern's own parameters, not the whole list
+    # By label, or with no new centres: still the hint, with the current values to start from.
+    _none, by_label = server._resolve_parameter_overrides(session, {"overrides": {"Plate top feature.positions": 1}})
+    assert '{"1.spacing_u": 31, "1.spacing_v": 31}) with the new spacing.' in by_label
+
+    overrides, error = server._resolve_parameter_overrides(session, {"overrides": {"1.spacing_u": 34,
+                                                                                   "1.spacing_v": 34}})
+    assert error is None
+    result = rb.rebuild_mock(log, overrides, session_id=get_session_id(), engine=cad, handlers=rd.TOOL_HANDLERS,
+                             geometry_tool_ids=GEOMETRY)
+    assert result["ok"], result
+    assert log.records[1].arguments["positions"] == [[-17.0, -17.0], [17.0, -17.0], [17.0, 17.0], [-17.0, 17.0]]
+
+
+def test_a_positions_edit_with_no_pattern_keeps_the_editable_list() -> None:
+    import dana.api.server as server
+    from dana.platform.mock import MockFreeCADEngine
+
+    cad, log = MockFreeCADEngine(), CadCallLog()
+    assert _run(cad, log, "create_freecad_box", _PLATE).ok
+    _none, error = server._resolve_parameter_overrides({"call_log": log}, {"overrides": {"0.positions": [[0, 0]]}})
+    assert error.startswith("unknown parameter '0.positions'; editable: ")
+
+
 # --- real FreeCAD B-rep ---------------------------------------------------------------------
 
 

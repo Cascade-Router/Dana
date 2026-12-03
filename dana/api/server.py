@@ -1075,10 +1075,48 @@ def _resolve_parameter_overrides(session: dict[str, Any], arguments: Any) -> tup
         param_id = key if key in ids else by_label.get(str(key).strip().lower())
         targets = [param_id] if param_id is not None else _grouped_ids(str(key), ids)
         if not targets:
-            return {}, f"unknown parameter {key!r}; editable: {known}"
+            hint = _positions_edit_hint(str(key), value, params)
+            return {}, hint or f"unknown parameter {key!r}; editable: {known}"
         for target in targets:
             resolved[target] = _parameter_value(value)
     return resolved, None
+
+
+def _positions_edit_hint(key: str, value: Any, params: list[dict[str, Any]]) -> str | None:
+    """The refusal for an edit of ``positions`` itself, or None for any
+    other key. The live 14b run sent ``{"2.positions": [...]}`` in turn 2,
+    got the whole editable list back and cut new holes instead; like the
+    countersink refusal it self-corrected on, this one names the exact
+    parameters, their current values and a call to copy. When the new
+    positions are given, their spacing is worked out from them."""
+    call, _, field = key.strip().rpartition(".")
+    if (field or call).strip().lower() != "positions":
+        return None
+    spacing = [p for p in params if str(p["id"]).rpartition(".")[2] in ("spacing_u", "spacing_v")]
+    if call.strip() and any(str(p["id"]).startswith(f"{call.strip()}.") for p in spacing):
+        spacing = [p for p in spacing if str(p["id"]).startswith(f"{call.strip()}.")]
+    if not spacing:
+        return None
+    current = ", ".join(f"{p['label']} [{p['id']}] = {p['value']:g} {p.get('unit') or 'mm'}".rstrip() for p in spacing)
+    proposed: dict[str, float] = {}
+    if isinstance(value, list) and len(value) >= 2:
+        try:
+            points = [(float(pt[0]), float(pt[1])) for pt in value]
+        except (TypeError, ValueError, IndexError):
+            points = []
+        for axis, name in enumerate(("spacing_u", "spacing_v")):
+            span = max(pt[axis] for pt in points) - min(pt[axis] for pt in points) if points else 0.0
+            ids = [p["id"] for p in spacing if str(p["id"]).endswith(f".{name}")]
+            if span > 0 and ids:
+                proposed[ids[0]] = round(span, 3)
+    example = proposed or {p["id"]: p["value"] for p in spacing}
+    shown = ", ".join(f'"{k}": {v:g}' for k, v in example.items())
+    return (
+        "positions can't be edited directly: the hole centres are a pattern, edited through its spacing "
+        f"(centre-to-centre distance in mm, the pattern stays centred). Current: {current}. "
+        f"Call update_cad_parameters(overrides={{{shown}}})"
+        + (" (worked out from the positions you sent)." if proposed else " with the new spacing.")
+    )
 
 
 def _grouped_ids(key: str, ids: set[str]) -> list[str]:

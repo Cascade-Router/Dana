@@ -122,6 +122,26 @@ _PRUSA_MK4S_HINTS = {
     },
 }
 
+# The MK4S with Prusa's 0.4 mm high-flow (HF) nozzle. Its start G-code
+# declares the nozzle (M862.1 ... F1), so firmware warns when the presets and
+# the fitted nozzle disagree; this is the profile for an HF-fitted printer.
+# Prusa ships no 0.20 mm STRUCTURAL preset for HF0.4, so 0.20 mm SPEED it is.
+# Checked against PrusaSlicer 2.9.7's bundled PrusaResearch.ini; there is no
+# TPU preset for the HF nozzle, so TPU falls back to the analytical estimate.
+_PRUSA_MK4S_HF_HINTS = {
+    "prusaslicer": {
+        "vendor": "PrusaResearch",
+        "printer": "Original Prusa MK4S HF0.4 nozzle",
+        "print": "0.20mm SPEED @MK4S HF0.4",
+        "filaments": {
+            "pla": "Generic PLA @MK4S HF0.4",
+            "petg": "Generic PETG @MK4S HF0.4",
+            "abs": "Generic ABS @MK4S HF0.4",
+            "asa": "Prusament ASA @MK4S HF0.4",
+        },
+    },
+}
+
 BUNDLED_PRINTERS: tuple[PrinterProfile, ...] = (
     PrinterProfile(
         id="prusa_mk4s", display_name="Prusa MK4S", manufacturer="Prusa Research",
@@ -129,6 +149,13 @@ BUNDLED_PRINTERS: tuple[PrinterProfile, ...] = (
         nozzle_diameter_mm=0.4, min_wall_mm=0.8, max_volumetric_flow_mm3_s=15,
         kinematics="bedslinger_input_shaper", heated_bed=True, enclosed=False, gcode_dialect="prusa",
         slicer_hints=_PRUSA_MK4S_HINTS,
+    ),
+    PrinterProfile(
+        id="prusa_mk4s_hf", display_name="Prusa MK4S (HF 0.4 nozzle)", manufacturer="Prusa Research",
+        bed_shape="rect", bed_x_mm=250, bed_y_mm=210, max_z_mm=220, keepout_margin_mm=5,
+        nozzle_diameter_mm=0.4, min_wall_mm=0.8, max_volumetric_flow_mm3_s=21,
+        kinematics="bedslinger_input_shaper", heated_bed=True, enclosed=False, gcode_dialect="prusa",
+        slicer_hints=_PRUSA_MK4S_HF_HINTS,
     ),
     PrinterProfile(
         id="bambu_p1s_x1c", display_name="Bambu Lab P1S / X1C", manufacturer="Bambu Lab",

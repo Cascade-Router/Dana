@@ -545,6 +545,9 @@ def _tool_load_specific_tool(args: dict[str, Any], _engine: Any, _cp: Any) -> di
                 "granular tools currently available in your schema to complete the task manually."
             ),
         }
+    refusal = _unofferable_load_refusal(tool_id)
+    if refusal is not None:
+        return {"ok": False, "error": refusal}
     # v1.1 issue #3: the schema itself, not only the unlock. RC4's cloud
     # bracket loaded the face tool, the provider errored before the next
     # turn's injection, and the model was left guessing arguments. The
@@ -559,6 +562,41 @@ def _tool_load_specific_tool(args: dict[str, Any], _engine: Any, _cp: Any) -> di
         "unlocked_tools": [tool_id],
         **({"schema": schema} if schema else {}),
     }
+
+
+def _unofferable_load_refusal(tool_id: str) -> str | None:
+    """Why ``tool_id`` would NOT be offered next turn, or None if it will.
+
+    Invariant: load_specific_tool never answers "Loaded" for a tool the
+    phase's allow-list then withholds. The v1.1 hard-object stress test hit
+    exactly that: a fillet completed the plan's last task, the plan closed
+    ("done", whose capped schema had no room for the unlock) and the
+    chamfer's load said "Loaded" turn after turn while the tool never
+    appeared. Only CAD tools are phase-gated; next_react_turn makes the
+    unlock must-keep in every other plan phase."""
+    if tool_id in _CORE_TOOL_IDS or tool_id not in _CAPABILITY_TOOL_IDS.get("freecad", frozenset()):
+        return None
+    sid = get_session_id()
+    if minimal_profile_active():
+        if tool_id in minimal_profile_tool_ids(sid):
+            return None
+        return (
+            f"Not loaded: {tool_id} is not in the minimal tool profile, so it will not be offered. "
+            "Finish the part with the tools already in your list."
+        )
+    if tool_id in _parameter_edit_tool_ids(sid):
+        return None
+    if _get_has_plan(sid):
+        if _get_fsm_state(sid) != "done" or tool_id in _POST_PLAN_TOOL_IDS:
+            return None
+        why = "the plan is closed (every task is done), so no active plan task is open"
+    else:
+        why = "no plan exists yet, so no active plan task is open"
+    return (
+        f"Not loaded: {why} and {tool_id} would not be offered. Call create_plan first with a task "
+        f"whose expected_tools lists {tool_id} (one task per edge operation, e.g. one for the fillet "
+        "and one for the chamfer); the task offers it directly, no load needed."
+    )
 
 
 # A loaded tool's schema in the tool result stays well inside both
@@ -9491,17 +9529,25 @@ async def next_react_turn(
             # free-tier run, mid-plan in VALIDATING, called it blind (it was
             # named in the state block but not offered) and fumbled its args.
             edit_tools = _parameter_edit_tool_ids(session_id)
+            # v1.1: what load_specific_tool unlocked in this chain. Its
+            # handler refuses a load no phase below would offer
+            # (_unofferable_load_refusal); every phase that accepts one
+            # keeps it whatever the budget says, so "Loaded" always holds.
+            loaded = _loaded_tool_ids_from_messages(messages)
             if active_task is not None:
                 narrowing_query = active_task.get("description") or raw_text
                 task_tool_ids = active_task.get("expected_tool_ids") or frozenset()
             if fsm_state == "done":
                 # Plan finished: the wrap-up turn. Core tools minus the ones
                 # that need an unfinished plan, then the read-only checks.
-                capped_tools = ((_CORE_TOOL_IDS - _ACTIVE_PLAN_TOOL_IDS) | edit_tools, _POST_PLAN_TOOL_IDS)
+                capped_tools = (
+                    (_CORE_TOOL_IDS - _ACTIVE_PLAN_TOOL_IDS) | edit_tools | (loaded & _POST_PLAN_TOOL_IDS),
+                    _POST_PLAN_TOOL_IDS,
+                )
             elif fsm_state == "validating":
                 # A task parked for a manual mark_task_completed: plan
                 # management, then checks/screenshots/exports.
-                capped_tools = (_PLAN_CORE_TOOL_IDS | edit_tools, _VALIDATION_TOOL_IDS | other_core)
+                capped_tools = (_PLAN_CORE_TOOL_IDS | edit_tools | loaded, _VALIDATION_TOOL_IDS | other_core)
             elif task_tool_ids and active_task.get("tool_escape_hatch"):
                 # Wrong-Tool Escape Hatch: the Planner's declared tool keeps
                 # failing (see _advance_fsm_on_dispatch), so the essential
@@ -9509,7 +9555,7 @@ async def next_react_turn(
                 # 39-tool, ~7.9k-token allow-list it used to be.
                 # (Plan order is advisory at dispatch time since Phase 14.)
                 capped_tools = (
-                    _PLAN_CORE_TOOL_IDS | task_tool_ids | edit_tools,
+                    _PLAN_CORE_TOOL_IDS | task_tool_ids | edit_tools | loaded,
                     _FREECAD_ESSENTIAL_TOOL_IDS | other_core,
                 )
             elif task_tool_ids:
@@ -9527,7 +9573,7 @@ async def next_react_turn(
                 # never offered, and the model looped on the load (found by
                 # the hard-object stress test). One tool per load: bounded,
                 # and kept inside the budget fit as a task tool.
-                task_tool_ids = task_tool_ids | _loaded_tool_ids_from_messages(messages)
+                task_tool_ids = task_tool_ids | loaded
                 hard_restrict_to = task_tool_ids | _PLAN_CORE_TOOL_IDS | edit_tools
             else:
                 # EXECUTING a task with no declared tools (or no active task
@@ -9535,7 +9581,10 @@ async def next_react_turn(
                 # retriever against the task and the user's message.
                 if active_task is not None:
                     narrowing_query = f"{active_task.get('description') or ''} {raw_text}".strip()
-                capped_tools = (_PLAN_CORE_TOOL_IDS | edit_tools, _tool_ids_for_plugins(effective_plugins) | other_core)
+                capped_tools = (
+                    _PLAN_CORE_TOOL_IDS | edit_tools | loaded,
+                    _tool_ids_for_plugins(effective_plugins) | other_core,
+                )
 
     # Context-Footprint Ground Truth: a plain, dependency-free stand-in for
     # a real tokenizer count (~4 chars/token is the usual rough-order-of-

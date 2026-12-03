@@ -205,12 +205,23 @@ def check_prusa_gcode(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
     facts["filament_mm"] = float(m.group(1)) if m else None
     m = re.search(r'^M862\.3 P\s*"([^"]*)"', gcode, re.M)
     facts["model_check"] = m.group(1) if m else None
+    # The firmware's nozzle check: M862.1 P<diameter> A<abrasive> F<high flow>.
+    nozzle_m = re.search(r"^M862\.1 P([\d.]+)(?: A(\d))?(?: F(\d))?", gcode, re.M)
+    facts["nozzle_check"] = nozzle_m.group(0) if nozzle_m else None
+    facts["nozzle_high_flow"] = (gcode_setting(gcode, "nozzle_high_flow") or "").split(",")[0] or None
     for key in ("printer_settings_id", "print_settings_id", "filament_settings_id", "printer_model"):
         want = expected.get(key)
         if want and facts.get(key) != want:
             problems.append(f"{key} is {facts.get(key)!r}, expected {want!r}")
     if expected.get("printer_model") and facts["model_check"] not in (None, expected["printer_model"]):
         problems.append(f"the printer model check is M862.3 P {facts['model_check']!r}")
+    want_hf = expected.get("nozzle_high_flow")
+    if want_hf is not None:
+        flag = "1" if want_hf else "0"
+        if facts["nozzle_high_flow"] not in (None, flag):
+            problems.append(f"nozzle_high_flow is {facts['nozzle_high_flow']}, expected {flag}")
+        if nozzle_m and nozzle_m.group(3) is not None and nozzle_m.group(3) != flag:
+            problems.append(f"the nozzle check is {facts['nozzle_check']!r}, expected F{flag}")
     if facts["binary_gcode"] not in (None, "0"):
         problems.append(f"binary_gcode = {facts['binary_gcode']}")
     for key, field in (("nozzle_diameter", "nozzle_diameter_mm"), ("layer_height", "layer_height_mm")):
@@ -377,6 +388,8 @@ class PrusaSlicerBackend:
                 "print_settings_id": cfg.get("print_settings_id"),
                 "filament_settings_id": (cfg.get("filament_settings_id") or "").strip('"') or None,
                 "printer_model": cfg.get("printer_model") or None,
+                "nozzle_high_flow": (cfg["nozzle_high_flow"].split(",")[0].strip() == "1"
+                                     if cfg.get("nozzle_high_flow") else None),
                 "nozzle_diameter_mm": printer.nozzle_diameter_mm, "layer_height_mm": quality.layer_height_mm,
                 "bed_mm": (printer.bed_x_mm, printer.bed_y_mm) if printer.bed_shape == "rect" else None}
 

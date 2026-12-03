@@ -272,3 +272,24 @@ def test_real_prusaslicer_writes_ascii_mk4s_gcode(tmp_path) -> None:
     assert "\n; bed_shape = 0x0,250x0,250x210,0x210" in text and "\n; support_material = 0" in text
     assert result["layers"] == 50 and result["supports_enabled"] is False
     assert 0 < result["print_time_s"] < 3600 and 0 < result["filament_g"] < 20 and result["filament_m"] > 0
+
+
+@pytest.mark.e2e
+@pytest.mark.skipif(S.find_prusaslicer() is None, reason="real PrusaSlicer not installed")
+def test_real_prusaslicer_writes_mk4s_hf04_gcode(tmp_path) -> None:
+    """The MK4S with the 0.4 mm high-flow nozzle: PrusaSlicer 2.9.7 bundles
+    its presets, and the G-code declares that nozzle (M862.1 ... F1) so
+    the firmware's nozzle check matches an HF-fitted printer."""
+    stl = tmp_path / "box.stl"
+    trimesh.creation.box(extents=(40, 30, 10)).export(stl)
+    out = tmp_path / "box_hf.gcode"
+    result = K.export_gcode(stl, out, printer_profile_id="prusa_mk4s_hf", material_id="pla", layer_height_mm=0.2,
+                            confirm_machine_match=True)
+    assert result["ok"], result
+    text = out.read_bytes().decode("ascii")
+    assert 'M862.3 P "MK4S"' in text and "\nM862.1 P0.4 A0 F1" in text and "\n; nozzle_high_flow = 1" in text
+    machine = result["machine"]
+    assert machine["printer_settings_id"] == "Original Prusa MK4S HF0.4 nozzle"
+    assert machine["print_settings_id"] == "0.20mm SPEED @MK4S HF0.4"
+    assert machine["filament_settings_id"] == "Generic PLA @MK4S HF0.4" and machine["gcode_format"] == "ascii"
+    assert result["layers"] == 50 and 0 < result["print_time_s"] < 3600
